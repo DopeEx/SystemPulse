@@ -1,0 +1,16 @@
+[project]
+name = "system-pulse"
+version = "0.1.0"
+description = "Read-only Strata hardware and session telemetry for the Hermes Web UI"
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["F", "I", "N", "W", "E711", "E712", "E713", "E714", "E722"]
+ignore = ["N806"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["N999"]

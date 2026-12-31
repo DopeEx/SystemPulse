@@ -1,0 +1,2 @@
+# Dev deps for System Pulse (stdlib-only plugin; ruff for the lint gate).
+ruff==0.17.3

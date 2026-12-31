@@ -1,0 +1,18 @@
+# Python build/runtime caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# Node / desktop tooling
+node_modules
+
+# Editor / OS cruft
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,8 @@
+{
+  "name": "system-pulse",
+  "label": "System Pulse",
+  "description": "Live Strata hardware monitor (GPU load, VRAM, CPU, RAM, engine status) with a 5-minute ring buffer for sparklines.",
+  "icon": "Activity",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}

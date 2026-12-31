@@ -1,0 +1,21 @@
+{
+  "name": "system-pulse",
+  "version": "0.1.0",
+  "description": "Read-only Strata telemetry: system and hardware pulse for the Hermes desktop UI.",
+  "type": "module",
+  "scripts": {
+    "lint": "eslint .",
+    "test": "node --test",
+    "check": "npm run lint && npm test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DopeEx/SystemPulse.git"
+  },
+  "license": "MPL-2.0",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.5.0",
+    "globals": "^17.7.0"
+  }
+}

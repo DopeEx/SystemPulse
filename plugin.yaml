@@ -1,0 +1,34 @@
+name: system-pulse
+version: 0.1.0
+manifest_version: 1
+kind: standalone
+description: >-
+  System Pulse backend: polls the local Strata control API (monitor + native
+  discovery) strictly read-only, keeps a 60-sample in-memory ring buffer, and
+  serves same-origin REST routes for the System Pulse desktop plugin
+  (GPU/VRAM/CPU/RAM/engine chips and the detail pane). Never wakes, loads or
+  unloads the engine — gaming mode stays untouched.
+author: Hermes local build
+license: MPL-2.0
+requires_hermes: ">=0.22.5"
+tags: [telemetry, hardware, gpu, strata, monitoring, desktop]
+provides_tools: []
+provides_middleware: []
+provides_hooks: []
+config_schema:
+  strata_url:
+    type: str
+    default: "http://127.0.0.1:47831"
+    description: "Strata control port base URL (env: SYSTEM_PULSE_STRATA_URL)"
+  poll_interval_s:
+    type: int
+    default: 5
+    description: "Seconds between Strata samples while a UI client is active (env: SYSTEM_PULSE_POLL_INTERVAL)"
+  ring_size:
+    type: int
+    default: 60
+    description: "In-memory samples kept for sparklines — 60 x 5 s = 5 min (env: SYSTEM_PULSE_RING_SIZE)"
+  client_idle_pause_s:
+    type: int
+    default: 60
+    description: "Stop Strata polling after this many seconds without a UI request (env: SYSTEM_PULSE_CLIENT_IDLE_PAUSE)"
