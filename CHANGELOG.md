@@ -15,3 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /refresh` under `/api/plugins/system-pulse/`.
 - Desktop plugin (`desktop/plugin.js`): live session pane, history page, rail-nav
   row, command palette entry and a status-bar chip.
+- Hardware UI fed by the Strata poller: five individually toggleable status-bar
+  chips (GPU load, VRAM, CPU load, RAM, engine phase) and a hardware detail
+  section in the live pane with ring-buffer sparklines plus the full Strata
+  readout (temps, power, disk I/O, expert/context caches, engine instances and
+  recent requests).

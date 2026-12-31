@@ -21,11 +21,11 @@
  *     (`/api/plugins/perf-hud/history`) until the native history view is
  *     verified live; then perf-hud is removed. Per-session TTFT, tool time
  *     and duration are NOT in the native usage frames.
- *   - system/hardware (backend shipped, UI wiring next): the plugin's own
- *     gateway backend `/api/plugins/system-pulse/*` polls the local Strata
- *     control API read-only (GPU/VRAM/CPU/RAM/engine + 60-sample ring
- *     buffer, auto-pause when no UI client is active) and will feed the
- *     hardware chips and the pane's detail section.
+ *   - system/hardware: the plugin's own gateway backend
+ *     `/api/plugins/system-pulse/*` polls the local Strata control API
+ *     read-only (GPU/VRAM/CPU/RAM/engine + 60-sample ring buffer, auto-pause
+ *     when no UI client is active). It feeds the five hardware footer chips
+ *     and the pane's hardware detail section (sparklines + full readout).
  *
  * Plain ESM, loaded uncompiled — UI is jsx() calls, not JSX syntax.
  * Only these imports resolve: @hermes/plugin-sdk, react, react/jsx-runtime.
@@ -112,6 +112,64 @@ async function api(path) {
   return res.json()
 }
 
+// ------------------------------------------------------- hardware data layer
+
+/** Same-origin REST into the System Pulse backend namespace (this plugin's own
+ *  gateway routes). The Webapp fetch rides the sign-in cookie. */
+async function systemApi(path) {
+  const res = await fetch(`/api/plugins/${ID}${path}`, { credentials: 'same-origin' })
+  if (!res.ok) {
+    throw new Error(res.status === 401 ? 'auth' : res.status === 404 ? 'missing' : `http-${res.status}`)
+  }
+  return res.json()
+}
+
+/** One shared system query (snapshot + ring buffer + poller status). Every
+ *  hardware chip and the pane's hardware section read this single query —
+ *  React Query dedupes by key, so it is one request per refetch cycle. The
+ *  5 s interval also keeps the backend poller awake: GET /system touches it,
+ *  and when no UI client polls any more the poller auto-pauses on its own. */
+function useSystemData() {
+  const { data, isError } = useQuery({
+    queryKey: [ID, 'system'],
+    queryFn: () => systemApi('/system'),
+    refetchInterval: 5000,
+    retry: false,
+  })
+  const snapshot = (data && data.snapshot) || null
+  const samples = (data && data.samples) || []
+  const poller = (data && data.poller) || null
+  return { snapshot, samples, poller, isError }
+}
+
+/** Compact one-line value for a hardware chip, derived from the snapshot. */
+function chipValue(snapshot, metric) {
+  const hw = (snapshot && snapshot.hardware) || {}
+  const engine = (snapshot && snapshot.engine) || {}
+  if (metric === 'gpu') {
+    return hw.gpu_load == null ? '—' : `${Math.round(Number(hw.gpu_load))}%`
+  }
+  if (metric === 'vram') {
+    const used = hw.vram_used_gb
+    if (used == null) return '—'
+    return hw.vram_total_gb ? `${num(used)} / ${num(hw.vram_total_gb)}G` : `${num(used)}G`
+  }
+  if (metric === 'cpu') {
+    return hw.cpu_load == null ? '—' : `${Math.round(Number(hw.cpu_load))}%`
+  }
+  if (metric === 'ram') {
+    const used = hw.ram_used_gb
+    if (used == null) return '—'
+    return hw.ram_total_gb ? `${num(used)} / ${num(hw.ram_total_gb)}G` : `${num(used)}G`
+  }
+  if (metric === 'engine') {
+    const label = snapshot && snapshot.phase_label
+    const inst = (engine.instances || [])[0]
+    return label || (inst && inst.status) || '—'
+  }
+  return '—'
+}
+
 // ------------------------------------------------------------------- pieces
 
 function Row({ label, value, hint, accent }) {
@@ -151,6 +209,184 @@ function Dot({ busy, hasData }) {
       'inline-block h-1.5 w-1.5 rounded-full',
       busy ? 'bg-(--ui-warning,#fbbf24)' : hasData ? 'bg-(--ui-success,#4ade80)' : 'bg-(--ui-text-quaternary)'
     ),
+  })
+}
+
+// ------------------------------------------------------------- hardware UI
+
+/** Mini sparkline from the ring buffer: an SVG polyline of the last N samples.
+ *  Auto-scales to the data range so small variations stay visible; flat data
+ *  renders as a flat line. Pure jsx() SVG — no charting library. */
+function Sparkline({ values, width = 110, height = 24, color }) {
+  const pts = values.filter((v) => typeof v === 'number' && Number.isFinite(v))
+  if (pts.length < 2) {
+    return jsx('svg', { width, height, viewBox: `0 0 ${width} ${height}`, className: 'block', children: [] })
+  }
+  const min = Math.min(...pts)
+  const max = Math.max(...pts)
+  const range = max - min || 1
+  const step = width / (pts.length - 1)
+  const d = pts.map((v, i) => `${(i * step).toFixed(1)},${(height - ((v - min) / range) * height).toFixed(1)}`).join(' ')
+  return jsx('svg', {
+    width,
+    height,
+    viewBox: `0 0 ${width} ${height}`,
+    className: 'block',
+    children: [
+      jsx('polyline', {
+        points: d,
+        fill: 'none',
+        stroke: color || 'var(--ui-accent, #7c8cf0)',
+        strokeWidth: 1.5,
+        strokeLinejoin: 'round',
+        strokeLinecap: 'round',
+      }),
+    ],
+  })
+}
+
+/** Label + current value + sparkline row for the pane's hardware section. */
+function SparkRow({ label, value, values, color }) {
+  return jsxs('div', {
+    className: 'flex items-center justify-between gap-2 border-b border-(--ui-stroke-secondary) py-1',
+    children: [
+      jsx('span', { className: 'text-(--ui-text-tertiary)', children: label }),
+      jsxs('span', {
+        className: 'flex items-center gap-2',
+        children: [
+          jsx('span', { className: 'tabular-nums text-(--ui-text-secondary)', children: value }),
+          jsx(Sparkline, { values, color }),
+        ],
+      }),
+    ],
+  })
+}
+
+/** One footer hardware chip: a single Strata metric, compact. Clicking opens
+ *  the System Pulse page. Registered via `data` (id + toggleLabel + render)
+ *  so each chip opts into the statusbar right-click show/hide menu. */
+function HardwareChip({ metric, labelKey }) {
+  const t = usePluginI18n(ID)
+  const { snapshot } = useSystemData()
+  const value = chipValue(snapshot, metric)
+  return jsx(Tip, {
+    label: t(labelKey),
+    children: jsx('button', {
+      className: cn(
+        'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
+        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+      ),
+      type: 'button',
+      onClick: () => {
+        haptic('tap')
+        host.navigate(ROUTE)
+      },
+      children: value,
+    }),
+  })
+}
+
+/** Hardware detail section for the pane: ring-buffer sparklines plus the rest
+ *  of the Strata readout (temps, power, disk I/O, caches, engine, requests). */
+function HardwareSection({ t }) {
+  const { snapshot, samples, poller, isError } = useSystemData()
+  const hw = (snapshot && snapshot.hardware) || {}
+  const engine = (snapshot && snapshot.engine) || {}
+  const reachable = poller && poller.strata_reachable
+
+  const series = {
+    gpu: samples.map((s) => s.gpu_load),
+    vram: samples.map((s) => s.vram_used_gb),
+    cpu: samples.map((s) => s.cpu_load),
+    ram: samples.map((s) => s.ram_used_gb),
+  }
+
+  const sparkRows = [
+    [t('chipGpu'), hw.gpu_load == null ? '—' : `${Math.round(Number(hw.gpu_load))}%`, series.gpu],
+    [t('chipVram'), hw.vram_used_gb == null ? '—' : `${num(hw.vram_used_gb)}G`, series.vram],
+    [t('chipCpu'), hw.cpu_load == null ? '—' : `${Math.round(Number(hw.cpu_load))}%`, series.cpu],
+    [t('chipRam'), hw.ram_used_gb == null ? '—' : `${num(hw.ram_used_gb)}G`, series.ram],
+  ]
+
+  const detailRows = [
+    [t('hwTemp'), hw.gpu_temp_c == null ? '—' : `${num(hw.gpu_temp_c, 0)} °C${hw.temp_limit_c ? ` / ${num(hw.temp_limit_c, 0)} °C` : ''}`],
+    [t('hwPower'), hw.power_w == null ? '—' : `${num(hw.power_w, 0)} W${hw.power_limit_w ? ` / ${num(hw.power_limit_w, 0)} W` : ''}`],
+    [
+      t('hwDisk'),
+      hw.disk_read_gbs == null && hw.disk_write_mbs == null
+        ? '—'
+        : `${num(hw.disk_read_gbs)} R / ${num(hw.disk_write_mbs)} W MB/s`,
+    ],
+    [
+      t('hwExpertCache'),
+      snapshot && snapshot.expert_cache && snapshot.expert_cache.total
+        ? `${snapshot.expert_cache.used} / ${snapshot.expert_cache.total}`
+        : '—',
+    ],
+    [
+      t('hwContext'),
+      snapshot && snapshot.context && snapshot.context.max
+        ? `${tokens(snapshot.context.used)} / ${tokens(snapshot.context.max)} (${pct(snapshot.context.pct)})`
+        : '—',
+    ],
+    [t('hwEngine'), engine.version ? `${engine.version}${engine.summary ? ` · ${engine.summary}` : ''}` : '—'],
+    [
+      t('hwInstances'),
+      (engine.instances || []).length
+        ? engine.instances.map((i) => `${i.model || i.id || '—'}:${i.status || i.phase || '?'}`).join(', ')
+        : '—',
+    ],
+  ]
+
+  const requests = (snapshot && snapshot.requests) || []
+  const requestLines = requests.slice(0, 5).map((r) =>
+    jsxs('div', {
+      className: 'flex items-baseline justify-between gap-2 tabular-nums',
+      children: [
+        jsx('span', { className: 'text-(--ui-text-tertiary)', children: `${r.state || '?'} · ${tokens(r.tokens_in)}→${tokens(r.tokens_out)}` }),
+        jsx('span', { className: 'text-(--ui-text-secondary)', children: `${num(r.tps)} t/s · ${duration(r.duration_ms)}` }),
+      ],
+    })
+  )
+
+  return jsxs('div', {
+    className: 'flex flex-col gap-1',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center justify-between gap-2 pt-2',
+        children: [
+          jsx('span', {
+            className: 'text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-quaternary)',
+            children: t('secHardware'),
+          }),
+          jsx('span', {
+            className: cn(
+              'text-[0.6875rem] tabular-nums',
+              reachable ? 'text-(--ui-success,#4ade80)' : isError ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-warning,#fbbf24)'
+            ),
+            children: poller
+              ? poller.paused
+                ? t('pollerPaused')
+                : `${poller.ring_len}/${poller.ring_size} · ${poller.interval_s}s`
+              : '—',
+          }),
+        ],
+      }),
+      ...(sparkRows.map(([label, value, values]) => jsx(SparkRow, { label, value, values }))),
+      ...(detailRows.map(([label, value]) =>
+        jsxs('div', {
+          className: 'flex items-baseline justify-between gap-3 border-b border-(--ui-stroke-secondary) py-1',
+          children: [
+            jsx('span', { className: 'text-(--ui-text-tertiary)', children: label }),
+            jsx('span', { className: 'truncate tabular-nums text-(--ui-text-secondary)', children: value }),
+          ],
+        })
+      )),
+      ...(requestLines.length ? [jsx(Section, { title: t('hwRecentRequests'), children: requestLines })] : []),
+      ...(poller && poller.last_error
+        ? [jsx('div', { className: 'text-(--ui-danger,#f87171)', children: poller.last_error })]
+        : []),
+    ],
   })
 }
 
@@ -227,6 +463,10 @@ function LivePane() {
           jsx(Row, { label: t('cost'), value: u.cost_usd != null ? `$${num(u.cost_usd, 2)}` : '—' }),
         ],
       }),
+
+      // Hardware detail: Strata readout + ring-buffer sparklines (this plugin's
+      // own backend poller; the 5 s poll also keeps the backend sampler awake).
+      jsx(HardwareSection, { t }),
 
       jsx(Separator, { className: 'my-1' }),
       jsx('div', {
@@ -613,6 +853,22 @@ export default {
         colTokens: 'Tokens',
         colCalls: 'Calls',
         colToolTime: 'Tool time',
+        // hardware (Strata backend feed)
+        chipGpu: 'GPU',
+        chipVram: 'VRAM',
+        chipCpu: 'CPU',
+        chipRam: 'RAM',
+        chipEngine: 'Engine',
+        secHardware: 'Hardware',
+        hwTemp: 'GPU temp',
+        hwPower: 'Power',
+        hwDisk: 'Disk I/O',
+        hwExpertCache: 'Expert cache',
+        hwContext: 'Context (Strata)',
+        hwEngine: 'Engine',
+        hwInstances: 'Instances',
+        hwRecentRequests: 'Recent requests',
+        pollerPaused: 'poller paused',
       },
       de: {
         paneTitle: 'System-Puls',
@@ -657,6 +913,22 @@ export default {
         colTokens: 'Tokens',
         colCalls: 'Calls',
         colToolTime: 'Tool-Zeit',
+        // Hardware (Strata-Backend-Feed)
+        chipGpu: 'GPU',
+        chipVram: 'VRAM',
+        chipCpu: 'CPU',
+        chipRam: 'RAM',
+        chipEngine: 'Engine',
+        secHardware: 'Hardware',
+        hwTemp: 'GPU-Temp',
+        hwPower: 'Watt',
+        hwDisk: 'Disk I/O',
+        hwExpertCache: 'Expert-Cache',
+        hwContext: 'Kontext (Strata)',
+        hwEngine: 'Engine',
+        hwInstances: 'Instanzen',
+        hwRecentRequests: 'Letzte Anfragen',
+        pollerPaused: 'Poller pausiert',
       },
     })
 
@@ -710,6 +982,40 @@ export default {
           toggleLabel: 'System Pulse',
           render: () => jsx(StatusChip, {}),
         },
+      },
+      // 6-10. Hardware chips — five individually toggleable Strata metrics in
+      //    the same status-bar slot (GPU load, VRAM, CPU load, RAM, engine
+      //    phase). Same `data` path as the session chip so each opts into the
+      //    right-click show/hide menu. All read the one shared system query.
+      {
+        id: 'chip-gpu',
+        area: 'statusBar.right',
+        order: 211,
+        data: { id: 'system-pulse-chip-gpu', toggleLabel: 'GPU Load', render: () => jsx(HardwareChip, { metric: 'gpu', labelKey: 'chipGpu' }) },
+      },
+      {
+        id: 'chip-vram',
+        area: 'statusBar.right',
+        order: 212,
+        data: { id: 'system-pulse-chip-vram', toggleLabel: 'VRAM', render: () => jsx(HardwareChip, { metric: 'vram', labelKey: 'chipVram' }) },
+      },
+      {
+        id: 'chip-cpu',
+        area: 'statusBar.right',
+        order: 213,
+        data: { id: 'system-pulse-chip-cpu', toggleLabel: 'CPU Load', render: () => jsx(HardwareChip, { metric: 'cpu', labelKey: 'chipCpu' }) },
+      },
+      {
+        id: 'chip-ram',
+        area: 'statusBar.right',
+        order: 214,
+        data: { id: 'system-pulse-chip-ram', toggleLabel: 'RAM', render: () => jsx(HardwareChip, { metric: 'ram', labelKey: 'chipRam' }) },
+      },
+      {
+        id: 'chip-engine',
+        area: 'statusBar.right',
+        order: 215,
+        data: { id: 'system-pulse-chip-engine', toggleLabel: 'Engine', render: () => jsx(HardwareChip, { metric: 'engine', labelKey: 'chipEngine' }) },
       },
     ])
   },
