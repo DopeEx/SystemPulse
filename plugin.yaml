@@ -11,7 +11,7 @@ description: >-
   loads or unloads the engine — gaming mode stays untouched.
 author: Hermes local build
 license: MPL-2.0
-requires_hermes: ">=0.22.5"
+requires_hermes: ">=1.1.0"
 tags: [telemetry, hardware, gpu, strata, inference, monitoring, desktop]
 provides_tools: []
 provides_middleware: []

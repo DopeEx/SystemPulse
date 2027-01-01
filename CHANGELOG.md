@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- Marketplace banner `docs/banner.png` (1200×600, 2:1) for the Hermes plugin catalog entry.
+
+### Changed
+
+- Migrated the Python entry point from the legacy `register(ctx)` hook to the `hermes_sdk` plugin API: the module exports an empty `Plugin()` object instead of the no-op hook; dashboard routes and desktop UI are unchanged and no capabilities are added.
+- Raised `requires_hermes` from `>=0.22.5` to `>=1.1.0` — the first release shipping `hermes_sdk`; older installs now skip the plugin instead of failing on the SDK import.
+
 ## [1.0.0] - 2027-01-01
 
 ### Added
