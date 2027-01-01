@@ -100,6 +100,7 @@ class BuildSnapshotTests(unittest.TestCase):
         self.assertEqual(point["expert_cache_used"], 5)
         self.assertEqual(point["conv_cache_used"], 12)
         self.assertIn("ts", point)
+        self.assertIsNone(point["output_tps"])  # no engine view → no throughput sample
 
 
 class EngineLiveTests(unittest.TestCase):
@@ -214,6 +215,7 @@ class EngineLiveTests(unittest.TestCase):
         self.assertEqual(point["expert_cache_used"], 6969)
         self.assertEqual(point["conv_cache_used"], 35714296)
         self.assertEqual(point["conv_cache_total"], 43322476)
+        self.assertEqual(point["output_tps"], 100.8)
 
 
 class SamplerTests(unittest.TestCase):

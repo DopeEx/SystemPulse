@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard REST routes (`dashboard/plugin_api.py`): `GET /system`, `GET /status`,
   `POST /refresh` under `/api/plugins/system-pulse/`.
 - Desktop plugin (`desktop/plugin.js`): live session pane, history page, rail-nav
-  row, command palette entry and a status-bar chip.
+  row and command palette entry.
 - Hardware UI fed by the Strata poller: five individually toggleable status-bar
   chips (GPU load, VRAM, CPU load, RAM, engine phase) and a hardware detail
   section in the live pane with ring-buffer sparklines plus the full Strata
@@ -35,6 +35,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hermes state store (`/opt/data/state.db`, strictly read-only) — per-session
   tokens, cache-hit rate, messages, tool calls, API calls, duration and
   estimated cost, newest activity first (hidden sessions excluded).
+- Footer-chip popovers: clicking a status-bar chip opens a compact popover
+  anchored directly above the chip (fixed position, auto height — it hugs its
+  content instead of stretching up the viewport): a ring-buffer sparkline plus
+  the detail rows belonging to the metric (GPU temp/power, engine
+  queue/prefill/version). Hover tooltips carry only the metric's short label —
+  the live value stays in the chip itself, no duplication.
+- `show_memory_bars` option (default on) in the plugin's `config_schema` —
+  it sits on the ONE Settings ▸ Plugins ▸ System Pulse page next to the
+  backend knobs, no separate page or switcher: with it on, the VRAM and RAM
+  chips render in the native context-chip style — `~14.5/16.0G [████░░] ~91%`
+  — with it off, the compact `~14.5/16.0G`. The desktop half reads the
+  persisted value through the gateway RPC and re-reads it live when the
+  settings save announces `plugin.system-pulse.settings.changed`.
+- Cache readouts with compact units and hit rate — e.g.
+  `37.8M / 46.8M tokens (80.7% · 412/500)` — in the pane's hardware section
+  and the page's hardware board, with a locale-aware decimal separator.
+- The poller's ring buffer samples the engine's output throughput
+  (`output_tps`), feeding the engine chip's popover sparkline.
 
 ### Changed
 
@@ -42,6 +60,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the perf-hud feed; the table and comparison use the native columns (cache,
   tokens, duration, calls, messages, tools) — per-session TPS/TTFT/tool-time
   are not recorded in the state store and were dropped.
+- Footer chips no longer auto-navigate to the System Pulse page on click; the
+  page stays reachable via sidebar navigation and the command palette.
+- The session throughput chip (TPS · cache health) was removed from the status
+  bar — the five Strata hardware chips (GPU, VRAM, CPU, RAM, engine) are the
+  only footer chips now.
+- Footer chip order: the five-chip block (engine → GPU → VRAM → CPU → RAM)
+  sits leftmost in the status-bar right slot (orders 1-5, ahead of the
+  native items). In the right-aligned bar only the leftmost item absorbs
+  width changes, so the chips beside it no longer jump between polls.
+- The engine chip no longer wraps (`white-space: nowrap`, tabular numerals);
+  its width follows the content — no empty floor-width gap while idle.
+- Hardware popovers now carry the ring-buffer sparkline for all four metrics
+  (GPU, VRAM, CPU, RAM), not just the GPU. The VRAM/RAM popover headline is
+  a bar-free one-liner (`14.3/16.0G · 89%`) so it never wraps inside the panel.
+- VRAM/RAM chips use the compact native context-chip format: no spaces around
+  the slash and a `~` prefix marking the 5 s sampling interval. The bar and
+  percent ride the native context chip's muted detail tone
+  (`text-muted-foreground/80`); the numbers keep the chip's own colour.
+- The CI Python matrix follows the Hermes spec (`>=3.11,<3.15` → 3.11 + 3.14)
+  instead of the EDFlightControl template's versions, and the README now
+  carries the standard status badges (CI, Ruff, Python, license).
 
 ### Fixed
 

@@ -1,6 +1,5 @@
-# CI template — Alex's standard, based on EDFlightControl/.github/workflows/ci.yml.
-# Copy to .github/workflows/ci.yml and ADAPT: runs-on (project runtime), dependency
-# files, Python matrix, test command.
+# CI for System Pulse (Hermes desktop plugin). The Python matrix follows the
+# Hermes spec: >=3.11,<3.15 (the container runs 3.14).
 name: CI
 
 on:
@@ -14,10 +13,10 @@ permissions:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest # ADAPT: match the project runtime (EDFlightControl: windows-latest)
+    runs-on: ubuntu-latest # the plugin's runtime is Linux (container/WSL)
     strategy:
       matrix:
-        python-version: ['3.12', '3.13'] # ADAPT: project's supported versions
+        python-version: ['3.11', '3.14'] # Hermes spec: >=3.11,<3.15 (container runs 3.14)
     steps:
       - uses: actions/checkout@v4
 
@@ -25,7 +24,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: requirements-ci.txt # ADAPT: slim CI deps file
+          cache-dependency-path: requirements-ci.txt # slim CI deps (ruff only)
 
       - name: Install dependencies
         run: python -m pip install -r requirements-ci.txt

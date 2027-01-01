@@ -69,9 +69,9 @@ def _first_not_none(*values):
 
 
 def _ring_point(monitor: dict, engine_view: dict | None = None) -> dict:
-    """Sparkline-relevant metrics of one monitor frame. Cache counters come
-    from the running instance's live metrics when available (the monitor
-    block's cache fields freeze while an instance does the work)."""
+    """Sparkline-relevant metrics of one monitor frame. Cache counters and
+    output throughput come from the running instance's live metrics when
+    available (the monitor block's fields freeze while an instance works)."""
     hw = monitor.get("hardware") or {}
     expert = monitor.get("expertCache") or {}
     conv = monitor.get("conversationCache") or {}
@@ -95,6 +95,7 @@ def _ring_point(monitor: dict, engine_view: dict | None = None) -> dict:
         "expert_cache_used": _first_not_none(eng_expert.get("used"), expert.get("used")),
         "conv_cache_used": _first_not_none(eng_conv.get("used"), conv.get("used")),
         "conv_cache_total": _first_not_none(eng_conv.get("total"), conv.get("total")),
+        "output_tps": view.get("output_tps"),
     }
 
 
