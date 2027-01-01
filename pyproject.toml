@@ -1,6 +1,6 @@
 [project]
 name = "system-pulse"
-version = "0.1.0"
+version = "1.0.0"
 description = "Read-only Strata hardware and session telemetry for the Hermes Web UI"
 requires-python = ">=3.10"
 

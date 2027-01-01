@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 ### Added
 
 - Read-only Strata control-API sampler (`poller.py`) with a 60-sample in-memory
