@@ -7,7 +7,14 @@ A daemon poller samples the local Strata control API:
     utilisation, VRAM, temperature, power, clock, fan, PCIe, CPU load, RAM,
     disk I/O, energy) and the recent request log.
   - GET <strata_url>/api/native : engine version + running/installed
-    instances (dynamic port, status, phase, free VRAM).
+    instances (dynamic port, status, phase, free VRAM). A running instance
+    carries the LIVE metrics the Strata dashboard reads: engine state/phase,
+    output & prefill tok/s, expert cache (slots/experts/MiB), conversation
+    cache (budget, parked slots, prompt-token reuse, hit rate) and the
+    per-instance request log. The monitor block's engine/cache fields
+    describe the control service's own managed engine and stay frozen while
+    an instance does the work, so the snapshot prefers the instance metrics
+    for those fields (monitor stays as the fallback).
 
 Both endpoints answer without authentication on the control port. The
 poller NEVER posts anything: polling cannot wake, load or unload the engine
@@ -54,11 +61,23 @@ def _get_json(url: str, timeout: float):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def _ring_point(monitor: dict) -> dict:
-    """Sparkline-relevant metrics of one monitor frame."""
+def _first_not_none(*values):
+    for v in values:
+        if v is not None:
+            return v
+    return None
+
+
+def _ring_point(monitor: dict, engine_view: dict | None = None) -> dict:
+    """Sparkline-relevant metrics of one monitor frame. Cache counters come
+    from the running instance's live metrics when available (the monitor
+    block's cache fields freeze while an instance does the work)."""
     hw = monitor.get("hardware") or {}
     expert = monitor.get("expertCache") or {}
     conv = monitor.get("conversationCache") or {}
+    view = engine_view or {}
+    eng_expert = view.get("expert_cache") or {}
+    eng_conv = view.get("conversation_cache") or {}
     return {
         "ts": time.time(),
         "phase": monitor.get("phase"),
@@ -73,9 +92,9 @@ def _ring_point(monitor: dict) -> dict:
         "pcie_rx_mbs": hw.get("pcieRxMbs"),
         "disk_read_gbs": hw.get("diskReadGbs"),
         "disk_write_mbs": hw.get("diskWriteMbs"),
-        "expert_cache_used": expert.get("used"),
-        "conv_cache_used": conv.get("used"),
-        "conv_cache_total": conv.get("total"),
+        "expert_cache_used": _first_not_none(eng_expert.get("used"), expert.get("used")),
+        "conv_cache_used": _first_not_none(eng_conv.get("used"), conv.get("used")),
+        "conv_cache_total": _first_not_none(eng_conv.get("total"), conv.get("total")),
     }
 
 
@@ -129,22 +148,140 @@ def _engine_view(native: dict) -> dict:
     }
 
 
+def _pick_instance(native: dict) -> dict | None:
+    """The instance the Strata dashboard shows: the ready one that is busy,
+    else the first ready one, else the first instance."""
+    instances = [i for i in (native.get("instances") or []) if isinstance(i, dict)]
+    ready = [i for i in instances if i.get("status") == "ready"]
+    for i in ready:
+        live = (i.get("metrics") or {}).get("live") or {}
+        if live.get("state") == "generating":
+            return i
+    return ready[0] if ready else (instances[0] if instances else None)
+
+
+def _instance_engine_view(instance: dict | None) -> dict | None:
+    """Live engine telemetry from a running instance's metrics — the same
+    blocks the Strata dashboard reads. Returns None when the instance
+    exposes no metrics yet (the monitor block is then used instead)."""
+    if not isinstance(instance, dict):
+        return None
+    metrics = instance.get("metrics") or {}
+    eng = metrics.get("engine") or {}
+    live = metrics.get("live") or {}
+    if not eng and not live:
+        return None
+    cc = metrics.get("conversation_cache") or {}
+    hit_rate = None
+    if cc.get("requests"):
+        hit_rate = round((cc.get("requests_reused") or 0) / cc["requests"], 3)
+    reuse_rate = None
+    if cc.get("prompt_tokens"):
+        reuse_rate = round((cc.get("reused_tokens") or 0) / cc["prompt_tokens"], 3)
+    return {
+        "instance_id": instance.get("id"),
+        "model": instance.get("model") or instance.get("apiModelId"),
+        "port": instance.get("port"),
+        "status": instance.get("status"),
+        "state": live.get("state"),
+        "phase": live.get("phase"),
+        "queued": live.get("queued"),
+        "output_tps": live.get("tok_s"),
+        "output_tps_mean": live.get("tok_s_mean"),
+        "prefill_tps": live.get("prefill_tok_s_mean"),
+        "prompt_tokens": live.get("prompt_tokens"),
+        "generated": live.get("generated"),
+        "elapsed_s": live.get("elapsed_s"),
+        "expert_cache": {
+            "used": eng.get("expert_slots"),
+            "total": eng.get("experts"),
+            "mib": eng.get("expert_cache_mib"),
+        },
+        "conversation_cache": {
+            "source": "engine",
+            "enabled": cc.get("enabled"),
+            # used/total = prompt tokens reused / seen since engine start
+            # (the dashboard's prompt-token-reuse readout); hit_rate =
+            # reused requests / all requests.
+            "used": cc.get("reused_tokens"),
+            "total": cc.get("prompt_tokens"),
+            "hit_rate": hit_rate,
+            "reuse_rate": reuse_rate,
+            "requests": cc.get("requests"),
+            "requests_reused": cc.get("requests_reused"),
+            "mib": cc.get("budget_mib"),
+            "slots": cc.get("slots"),
+            "parked": cc.get("parked"),
+        },
+        "max_context": eng.get("max_context"),
+        "version": eng.get("version"),
+        "vram_free_mib": eng.get("vram_free_mib"),
+    }
+
+
+def _engine_cache_view(engine_view: dict | None) -> dict | None:
+    """Expert-cache view from the instance metrics (None → monitor fallback)."""
+    if not engine_view:
+        return None
+    ec = engine_view.get("expert_cache") or {}
+    if ec.get("used") is None and ec.get("total") is None:
+        return None
+    return {"source": "engine", "used": ec.get("used"), "total": ec.get("total"), "mib": ec.get("mib")}
+
+
+def _engine_conv_cache_view(engine_view: dict | None) -> dict | None:
+    """Conversation-cache view from the instance metrics (None → monitor
+    fallback). Keeps the ``used``/``total`` keys so older UI keeps working."""
+    if not engine_view:
+        return None
+    cc = engine_view.get("conversation_cache") or {}
+    if cc.get("source") != "engine":
+        return None
+    if cc.get("used") is None and cc.get("total") is None and cc.get("hit_rate") is None:
+        return None
+    return dict(cc)
+
+
+def _engine_phase_label(engine_view: dict | None) -> str | None:
+    """Chip label for the engine while a running instance provides metrics."""
+    if not engine_view:
+        return None
+    state = engine_view.get("state") or engine_view.get("phase") or "idle"
+    if not isinstance(state, str):
+        state = str(state)
+    if state == "generating":
+        tps = engine_view.get("output_tps")
+        if tps is None:
+            tps = engine_view.get("output_tps_mean")
+        if tps:
+            return f"Generating · {float(tps):.1f} tok/s"
+        return "Generating"
+    return state[:1].upper() + state[1:]
+
+
 def _build_snapshot(monitor: dict, native: dict) -> dict:
     hw = monitor.get("hardware") or {}
     gpus = hw.get("gpus") or []
     queue = monitor.get("queue") or {}
     ctx = monitor.get("context") or {}
+    engine_view = _instance_engine_view(_pick_instance(native or {}))
+    # Phase/status/caches: the running instance's live metrics win over the
+    # monitor block (which describes the control service's own engine and
+    # stays frozen while an instance does the work).
+    phase = (engine_view or {}).get("state") or monitor.get("phase")
+    engine_status = (engine_view or {}).get("status") or (monitor.get("engine") or {}).get("status")
     return {
         "ts": time.time(),
-        "phase": monitor.get("phase"),
-        "phase_label": monitor.get("phaseLabel"),
-        "engine_status": (monitor.get("engine") or {}).get("status"),
+        "phase": phase,
+        "phase_label": _engine_phase_label(engine_view) or monitor.get("phaseLabel"),
+        "engine_status": engine_status,
+        "engine_live": engine_view,
         "queue": {"running": queue.get("running"), "waiting": queue.get("waiting")},
         "output_tps": monitor.get("outputTps"),
         "prompt_tps": monitor.get("promptTps"),
         "context": {"used": ctx.get("usedTokens"), "max": ctx.get("maxTokens"), "pct": ctx.get("pct")},
-        "expert_cache": _cache_view(monitor.get("expertCache")),
-        "conversation_cache": _cache_view(monitor.get("conversationCache")),
+        "expert_cache": _engine_cache_view(engine_view) or _cache_view(monitor.get("expertCache")),
+        "conversation_cache": _engine_conv_cache_view(engine_view) or _cache_view(monitor.get("conversationCache")),
         "hardware": {
             "gpu_load": hw.get("gpuLoad"),
             "vram_used_gb": hw.get("vramUsedGb"),
@@ -239,9 +376,10 @@ class Sampler:
             native = _get_json(STRATA_URL + "/api/native", PROBE_TIMEOUT_S)
         except Exception as exc:
             errors.append(f"native: {type(exc).__name__}: {exc}")
+        engine_view = _instance_engine_view(_pick_instance(native or {}))
         with self._lock:
             if monitor is not None:
-                self._ring.append(_ring_point(monitor))
+                self._ring.append(_ring_point(monitor, engine_view))
                 self._latest = _build_snapshot(monitor, native or {})
                 self._last_sample_ts = time.time()
                 self._samples_taken += 1
