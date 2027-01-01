@@ -1,29 +1,35 @@
-"""System Pulse — Strata sampler (stdlib only, strictly read-only).
+"""System Pulse — sampler (stdlib only, strictly read-only).
 
-A daemon poller samples the local Strata control API:
+Engine sampling lives in the swappable provider adapter layer
+(``providers/``):
 
-  - GET <strata_url>/api/monitor : engine phase/queue/throughput, context
-    usage, expert cache, conversation cache, the full hardware block (GPU
-    utilisation, VRAM, temperature, power, clock, fan, PCIe, CPU load, RAM,
-    disk I/O, energy) and the recent request log.
-  - GET <strata_url>/api/native : engine version + running/installed
-    instances (dynamic port, status, phase, free VRAM). A running instance
-    carries the LIVE metrics the Strata dashboard reads: engine state/phase,
-    output & prefill tok/s, expert cache (slots/experts/MiB), conversation
-    cache (budget, parked slots, prompt-token reuse, hit rate) and the
-    per-instance request log. The monitor block's engine/cache fields
-    describe the control service's own managed engine and stay frozen while
-    an instance does the work, so the snapshot prefers the instance metrics
-    for those fields (monitor stays as the fallback).
+  - ``providers/strata.py`` — the standard adapter: the same Strata
+    control-API endpoints and the same snapshot as before (extracted 1:1,
+    functionally unchanged for existing Strata setups).
+  - ``providers/none.py`` — the built-in fallback for setups without a
+    local inference engine: a clean ``disabled`` snapshot, no networking.
+  - custom adapters — single Python files in a providers directory
+    (see ``docs/CUSTOM_PROVIDERS.md``).
 
-Both endpoints answer without authentication on the control port. The
-poller NEVER posts anything: polling cannot wake, load or unload the engine
-(gaming mode stays untouched).
+This module stays provider-agnostic: in-memory ring buffer, client-idle
+auto-pause, and provider resolution. The ``inference_provider`` knob
+(env ``SYSTEM_PULSE_INFERENCE_PROVIDER``) selects the adapter:
+
+  - ``auto`` (default) — resolved PER TICK while polling, never just once
+    at start: it tries ``strata`` whenever it is not backing off; a failed
+    strata tick degrades to the ``none`` adapter (the UI hides the
+    engine/hardware UI instead of showing errors) and Strata is retried
+    with a short backoff (5 s, doubling per consecutive failure up to a
+    15 s cap). Live data returns as soon as Strata comes back — including
+    when Strata starts AFTER Hermes. No restart, no config change.
+  - ``strata`` / ``none`` / ``<custom name>`` — pinned adapters, no
+    fallback (an explicitly configured but unreachable Strata keeps the
+    previous error behaviour).
 
 All state is in memory (nothing is persisted):
   - the latest snapshot (+ age + reachability)
-  - a ring buffer of the last ``ring_size`` hardware samples (sparkline data)
-  - the tail of Strata's request log (for the detail pane)
+  - a ring buffer of the last ``ring_size`` samples (sparkline data)
+  - the tail of the provider's request log (for the detail pane)
 
 Auto-pause: when no UI client has requested anything for
 ``client_idle_pause_s`` seconds, sampling stops. The next request triggers
@@ -33,17 +39,19 @@ Configuration is env-driven (the plugin.yaml config_schema documents the
 same knobs; the gateway does not inject plugin config yet):
   SYSTEM_PULSE_STRATA_URL, SYSTEM_PULSE_POLL_INTERVAL,
   SYSTEM_PULSE_RING_SIZE, SYSTEM_PULSE_CLIENT_IDLE_PAUSE,
-  SYSTEM_PULSE_PROBE_TIMEOUT, SYSTEM_PULSE_RECENT_REQUESTS
+  SYSTEM_PULSE_PROBE_TIMEOUT, SYSTEM_PULSE_RECENT_REQUESTS,
+  SYSTEM_PULSE_INFERENCE_PROVIDER, SYSTEM_PULSE_PROVIDER_PATH
 """
 
 from __future__ import annotations
 
-import json
+import importlib.util
 import os
+import sys
 import threading
 import time
-import urllib.request
 from collections import deque
+from pathlib import Path
 
 DEFAULT_STRATA_URL = "http://127.0.0.1:47831"
 
@@ -53,278 +61,84 @@ RING_SIZE = int(os.environ.get("SYSTEM_PULSE_RING_SIZE", "60"))
 CLIENT_IDLE_PAUSE_S = float(os.environ.get("SYSTEM_PULSE_CLIENT_IDLE_PAUSE", "60"))
 PROBE_TIMEOUT_S = float(os.environ.get("SYSTEM_PULSE_PROBE_TIMEOUT", "3"))
 RECENT_REQUESTS = int(os.environ.get("SYSTEM_PULSE_RECENT_REQUESTS", "20"))
+INFERENCE_PROVIDER = (os.environ.get("SYSTEM_PULSE_INFERENCE_PROVIDER", "auto") or "auto").strip().lower()
+PROVIDER_PATH = os.environ.get("SYSTEM_PULSE_PROVIDER_PATH", "")
+
+# Config handed to every provider's fetch_snapshot(config).
+PROVIDER_CONFIG = {
+    "strata_url": STRATA_URL,
+    "probe_timeout_s": PROBE_TIMEOUT_S,
+    "recent_requests": RECENT_REQUESTS,
+    "provider_path": PROVIDER_PATH,
+}
+
+# Backoff for the auto provider: after a failed strata tick, strata is
+# retried with a short delay that doubles per consecutive failure up to
+# BACKOFF_CAP_S; any successful tick resets it. Read at call time so the
+# values stay tunable (tests adjust them).
+BACKOFF_BASE_S = 5.0
+BACKOFF_CAP_S = 15.0
+
+_PROVIDERS_LAYER_MODULE = "hermes_system_pulse_providers"
+_providers_layer = None
 
 
-def _get_json(url: str, timeout: float):
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+def _load_providers_layer():
+    """The providers package (contract + loader); imported exactly once."""
+    global _providers_layer
+    if _providers_layer is None:
+        path = Path(__file__).resolve().parent / "providers" / "__init__.py"
+        spec = importlib.util.spec_from_file_location(_PROVIDERS_LAYER_MODULE, path)
+        if spec is None or spec.loader is None:  # pragma: no cover - broken install
+            raise RuntimeError("system-pulse providers layer is missing")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[_PROVIDERS_LAYER_MODULE] = module
+        spec.loader.exec_module(module)
+        _providers_layer = module
+    return _providers_layer
 
 
-def _first_not_none(*values):
-    for v in values:
-        if v is not None:
-            return v
-    return None
+def _default_provider_loader(name: str, config: dict):
+    return _load_providers_layer().load_provider(name, config)
 
 
-def _ring_point(monitor: dict, engine_view: dict | None = None) -> dict:
-    """Sparkline-relevant metrics of one monitor frame. Cache counters and
-    output throughput come from the running instance's live metrics when
-    available (the monitor block's fields freeze while an instance works)."""
-    hw = monitor.get("hardware") or {}
-    expert = monitor.get("expertCache") or {}
-    conv = monitor.get("conversationCache") or {}
-    view = engine_view or {}
-    eng_expert = view.get("expert_cache") or {}
-    eng_conv = view.get("conversation_cache") or {}
-    return {
-        "ts": time.time(),
-        "phase": monitor.get("phase"),
-        "gpu_load": hw.get("gpuLoad"),
-        "vram_used_gb": hw.get("vramUsedGb"),
-        "vram_total_gb": hw.get("vramTotalGb"),
-        "cpu_load": hw.get("cpuLoad"),
-        "ram_used_gb": hw.get("ramUsedGb"),
-        "ram_total_gb": hw.get("ramTotalGb"),
-        "gpu_temp_c": hw.get("gpuTempC"),
-        "power_w": hw.get("powerW"),
-        "pcie_rx_mbs": hw.get("pcieRxMbs"),
-        "disk_read_gbs": hw.get("diskReadGbs"),
-        "disk_write_mbs": hw.get("diskWriteMbs"),
-        "expert_cache_used": _first_not_none(eng_expert.get("used"), expert.get("used")),
-        "conv_cache_used": _first_not_none(eng_conv.get("used"), conv.get("used")),
-        "conv_cache_total": _first_not_none(eng_conv.get("total"), conv.get("total")),
-        "output_tps": view.get("output_tps"),
-    }
+def _ring_point(snapshot: dict) -> dict:
+    """Sparkline-relevant metrics of one snapshot (provider-agnostic).
 
-
-def _cache_view(cache) -> dict:
-    """Normalise a Strata cache block (expert or conversation) for the UI.
-
-    Strata reports ``{"source": "unavailable"}`` when the engine is not
-    running; the numeric keys are then absent or null.
+    Cache counters and output throughput come from the snapshot's
+    engine-preferred views (identical values to the old Strata ring
+    points); every field is optional — providers that do not report a
+    metric leave it null and the sparkline simply skips it.
     """
-    if not isinstance(cache, dict):
-        return {"source": None, "used": None, "total": None}
-    return {"source": cache.get("source"), "used": cache.get("used"), "total": cache.get("total")}
-
-
-def _request_view(r: dict) -> dict:
+    hw = snapshot.get("hardware") or {}
+    eng = snapshot.get("engine_live") or {}
+    ec = snapshot.get("expert_cache") or {}
+    cc = snapshot.get("conversation_cache") or {}
     return {
-        "id": r.get("id"),
-        "at": r.get("at"),
-        "state": r.get("state"),
-        "tokens_in": r.get("tokensIn"),
-        "tokens_out": r.get("tokensOut"),
-        "duration_ms": r.get("durationMs"),
-        "tps": r.get("tps"),
-        "prompt_tps": r.get("promptTps"),
-        "model": r.get("model"),
-        "client": r.get("client"),
-    }
-
-
-def _engine_view(native: dict) -> dict:
-    installed = native.get("installed")
-    models = (installed.get("models") if isinstance(installed, dict) else installed) or []
-    return {
-        "version": native.get("version"),
-        "summary": native.get("summary"),
-        "instances": [
-            {
-                "id": i.get("id"),
-                "model": i.get("model") or i.get("apiModelId"),
-                "port": i.get("port"),
-                "status": i.get("status"),
-                "phase": i.get("phase"),
-                "vram_free_mib": (i.get("metrics") or {}).get("vram_free_mib"),
-            }
-            for i in (native.get("instances") or [])
-        ],
-        "installed_models": [
-            {"model_name": m.get("model_name"), "ready": m.get("ready"), "disk_gb": m.get("disk_gb")}
-            for m in models[:12]
-        ],
-    }
-
-
-def _pick_instance(native: dict) -> dict | None:
-    """The instance the Strata dashboard shows: the ready one that is busy,
-    else the first ready one, else the first instance."""
-    instances = [i for i in (native.get("instances") or []) if isinstance(i, dict)]
-    ready = [i for i in instances if i.get("status") == "ready"]
-    for i in ready:
-        live = (i.get("metrics") or {}).get("live") or {}
-        if live.get("state") == "generating":
-            return i
-    return ready[0] if ready else (instances[0] if instances else None)
-
-
-def _instance_engine_view(instance: dict | None) -> dict | None:
-    """Live engine telemetry from a running instance's metrics — the same
-    blocks the Strata dashboard reads. Returns None when the instance
-    exposes no metrics yet (the monitor block is then used instead)."""
-    if not isinstance(instance, dict):
-        return None
-    metrics = instance.get("metrics") or {}
-    eng = metrics.get("engine") or {}
-    live = metrics.get("live") or {}
-    if not eng and not live:
-        return None
-    cc = metrics.get("conversation_cache") or {}
-    hit_rate = None
-    if cc.get("requests"):
-        hit_rate = round((cc.get("requests_reused") or 0) / cc["requests"], 3)
-    reuse_rate = None
-    if cc.get("prompt_tokens"):
-        reuse_rate = round((cc.get("reused_tokens") or 0) / cc["prompt_tokens"], 3)
-    return {
-        "instance_id": instance.get("id"),
-        "model": instance.get("model") or instance.get("apiModelId"),
-        "port": instance.get("port"),
-        "status": instance.get("status"),
-        "state": live.get("state"),
-        "phase": live.get("phase"),
-        "queued": live.get("queued"),
-        "output_tps": live.get("tok_s"),
-        "output_tps_mean": live.get("tok_s_mean"),
-        "prefill_tps": live.get("prefill_tok_s_mean"),
-        "prompt_tokens": live.get("prompt_tokens"),
-        "generated": live.get("generated"),
-        "elapsed_s": live.get("elapsed_s"),
-        "expert_cache": {
-            "used": eng.get("expert_slots"),
-            "total": eng.get("experts"),
-            "mib": eng.get("expert_cache_mib"),
-        },
-        "conversation_cache": {
-            "source": "engine",
-            "enabled": cc.get("enabled"),
-            # used/total = prompt tokens reused / seen since engine start
-            # (the dashboard's prompt-token-reuse readout); hit_rate =
-            # reused requests / all requests.
-            "used": cc.get("reused_tokens"),
-            "total": cc.get("prompt_tokens"),
-            "hit_rate": hit_rate,
-            "reuse_rate": reuse_rate,
-            "requests": cc.get("requests"),
-            "requests_reused": cc.get("requests_reused"),
-            "mib": cc.get("budget_mib"),
-            "slots": cc.get("slots"),
-            "parked": cc.get("parked"),
-        },
-        "max_context": eng.get("max_context"),
-        "version": eng.get("version"),
-        "vram_free_mib": eng.get("vram_free_mib"),
-    }
-
-
-def _engine_cache_view(engine_view: dict | None) -> dict | None:
-    """Expert-cache view from the instance metrics (None → monitor fallback)."""
-    if not engine_view:
-        return None
-    ec = engine_view.get("expert_cache") or {}
-    if ec.get("used") is None and ec.get("total") is None:
-        return None
-    return {"source": "engine", "used": ec.get("used"), "total": ec.get("total"), "mib": ec.get("mib")}
-
-
-def _engine_conv_cache_view(engine_view: dict | None) -> dict | None:
-    """Conversation-cache view from the instance metrics (None → monitor
-    fallback). Keeps the ``used``/``total`` keys so older UI keeps working."""
-    if not engine_view:
-        return None
-    cc = engine_view.get("conversation_cache") or {}
-    if cc.get("source") != "engine":
-        return None
-    if cc.get("used") is None and cc.get("total") is None and cc.get("hit_rate") is None:
-        return None
-    return dict(cc)
-
-
-def _engine_phase_label(engine_view: dict | None) -> str | None:
-    """Chip label for the engine while a running instance provides metrics."""
-    if not engine_view:
-        return None
-    state = engine_view.get("state") or engine_view.get("phase") or "idle"
-    if not isinstance(state, str):
-        state = str(state)
-    if state == "generating":
-        tps = engine_view.get("output_tps")
-        if tps is None:
-            tps = engine_view.get("output_tps_mean")
-        if tps:
-            return f"Generating · {float(tps):.1f} tok/s"
-        return "Generating"
-    return state[:1].upper() + state[1:]
-
-
-def _build_snapshot(monitor: dict, native: dict) -> dict:
-    hw = monitor.get("hardware") or {}
-    gpus = hw.get("gpus") or []
-    queue = monitor.get("queue") or {}
-    ctx = monitor.get("context") or {}
-    engine_view = _instance_engine_view(_pick_instance(native or {}))
-    # Phase/status/caches: the running instance's live metrics win over the
-    # monitor block (which describes the control service's own engine and
-    # stays frozen while an instance does the work).
-    phase = (engine_view or {}).get("state") or monitor.get("phase")
-    engine_status = (engine_view or {}).get("status") or (monitor.get("engine") or {}).get("status")
-    return {
-        "ts": time.time(),
-        "phase": phase,
-        "phase_label": _engine_phase_label(engine_view) or monitor.get("phaseLabel"),
-        "engine_status": engine_status,
-        "engine_live": engine_view,
-        "queue": {"running": queue.get("running"), "waiting": queue.get("waiting")},
-        "output_tps": monitor.get("outputTps"),
-        "prompt_tps": monitor.get("promptTps"),
-        "context": {"used": ctx.get("usedTokens"), "max": ctx.get("maxTokens"), "pct": ctx.get("pct")},
-        "expert_cache": _engine_cache_view(engine_view) or _cache_view(monitor.get("expertCache")),
-        "conversation_cache": _engine_conv_cache_view(engine_view) or _cache_view(monitor.get("conversationCache")),
-        "hardware": {
-            "gpu_load": hw.get("gpuLoad"),
-            "vram_used_gb": hw.get("vramUsedGb"),
-            "vram_total_gb": hw.get("vramTotalGb"),
-            "gpu_temp_c": hw.get("gpuTempC"),
-            "temp_limit_c": hw.get("tempLimitC"),
-            "power_w": hw.get("powerW"),
-            "power_limit_w": hw.get("powerLimitW"),
-            "cpu_load": hw.get("cpuLoad"),
-            "ram_used_gb": hw.get("ramUsedGb"),
-            "ram_total_gb": hw.get("ramTotalGb"),
-            "disk_read_gbs": hw.get("diskReadGbs"),
-            "disk_write_mbs": hw.get("diskWriteMbs"),
-            "pcie_rx_mbs": hw.get("pcieRxMbs"),
-            "ssd_temp_c": hw.get("ssdTempC"),
-            "cpu_temp_c": hw.get("cpuTempC"),
-            "energy_wh": hw.get("energyWh"),
-            "gpus": [
-                {
-                    "utilization_pct": g.get("utilizationPct"),
-                    "temperature_c": g.get("temperatureC"),
-                    "memory_used_gb": g.get("memoryUsedGb"),
-                    "power_w": g.get("powerW"),
-                    "clock_mhz": g.get("clockMhz"),
-                    "fan_pct": g.get("fanPct"),
-                    "pcie_gen": g.get("pcieGen"),
-                    "pcie_gen_max": g.get("pcieGenMax"),
-                    "pcie_width": g.get("pcieWidth"),
-                    "pcie_rx_mbs": g.get("pcieRxMbs"),
-                }
-                for g in gpus
-            ],
-        },
-        "engine": _engine_view(native or {}),
-        "requests": [_request_view(r) for r in (monitor.get("requests") or [])[:RECENT_REQUESTS]],
+        "ts": snapshot.get("ts"),
+        "phase": snapshot.get("phase"),
+        "gpu_load": hw.get("gpu_load"),
+        "vram_used_gb": hw.get("vram_used_gb"),
+        "vram_total_gb": hw.get("vram_total_gb"),
+        "cpu_load": hw.get("cpu_load"),
+        "ram_used_gb": hw.get("ram_used_gb"),
+        "ram_total_gb": hw.get("ram_total_gb"),
+        "gpu_temp_c": hw.get("gpu_temp_c"),
+        "power_w": hw.get("power_w"),
+        "pcie_rx_mbs": hw.get("pcie_rx_mbs"),
+        "disk_read_gbs": hw.get("disk_read_gbs"),
+        "disk_write_mbs": hw.get("disk_write_mbs"),
+        "expert_cache_used": ec.get("used"),
+        "conv_cache_used": cc.get("used"),
+        "conv_cache_total": cc.get("total"),
+        "output_tps": eng.get("output_tps"),
     }
 
 
 class Sampler:
-    """In-memory Strata sampler with auto-pause (see module docstring)."""
+    """In-memory sampler with auto-pause and provider resolution (see module docstring)."""
 
-    def __init__(self) -> None:
+    def __init__(self, provider_loader=None, provider: str | None = None) -> None:
         self._lock = threading.RLock()
         self._ring = deque(maxlen=RING_SIZE)
         self._latest = None
@@ -335,6 +149,11 @@ class Sampler:
         self._samples_taken = 0
         self._thread = None
         self._thread_lock = threading.Lock()
+        self._provider_loader = provider_loader or _default_provider_loader
+        self._provider = (provider or INFERENCE_PROVIDER or "auto").strip().lower()
+        self._modules: dict[str, object] = {}
+        self._backoff_failures = 0
+        self._backoff_until = 0.0
 
     # --- UI activity ---------------------------------------------------
     def touch(self) -> None:
@@ -348,6 +167,24 @@ class Sampler:
     def stale(self) -> bool:
         with self._lock:
             return self._latest is None or (time.time() - self._last_sample_ts) > max(2.0 * POLL_INTERVAL_S, 10.0)
+
+    # --- provider resolution -------------------------------------------
+    def _module_for(self, name: str):
+        with self._lock:
+            if name not in self._modules:
+                self._modules[name] = self._provider_loader(name, PROVIDER_CONFIG)
+            return self._modules[name]
+
+    def _active_provider(self) -> str:
+        """Which adapter serves the next sample tick. ``auto`` is resolved
+        per tick: strata unless a backoff window is active (then the clean
+        ``none`` fallback), so a Strata that comes up later is picked up
+        without any restart."""
+        if self._provider == "none":
+            return "none"
+        if self._provider == "auto":
+            return "strata" if time.time() >= self._backoff_until else "none"
+        return self._provider  # explicit strata or a custom adapter name
 
     # --- poller thread ---------------------------------------------------
     def ensure_thread(self) -> None:
@@ -366,30 +203,60 @@ class Sampler:
     # --- sampling ---------------------------------------------------------
     def sample(self) -> dict | None:
         """One sample round. Never raises: failures are recorded, not thrown."""
-        monitor = None
-        native = None
-        errors = []
+        name = self._active_provider()
+        snapshot = None
+        call_error = None
         try:
-            monitor = _get_json(STRATA_URL + "/api/monitor", PROBE_TIMEOUT_S)
+            module = self._module_for(name)
+            snapshot = module.fetch_snapshot(PROVIDER_CONFIG)
         except Exception as exc:
-            errors.append(f"monitor: {type(exc).__name__}: {exc}")
-        try:
-            native = _get_json(STRATA_URL + "/api/native", PROBE_TIMEOUT_S)
-        except Exception as exc:
-            errors.append(f"native: {type(exc).__name__}: {exc}")
-        engine_view = _instance_engine_view(_pick_instance(native or {}))
+            call_error = f"{type(exc).__name__}: {exc}"
+
+        failed = snapshot is None or snapshot.get("status") == "error"
+        if name == "strata" and failed:
+            # Record the failure and open a short backoff window; in auto
+            # mode the tick degrades to the clean 'none' snapshot instead.
+            with self._lock:
+                self._reachable = False
+                self._last_error = call_error or (snapshot or {}).get("error") or "strata unreachable"
+                self._backoff_failures += 1
+                delay = min(BACKOFF_CAP_S, BACKOFF_BASE_S * (2 ** (self._backoff_failures - 1)))
+                self._backoff_until = time.time() + delay
+            if self._provider == "auto":
+                snapshot = self._disabled_snapshot()
+
         with self._lock:
-            if monitor is not None:
-                self._ring.append(_ring_point(monitor, engine_view))
-                self._latest = _build_snapshot(monitor, native or {})
+            if snapshot is not None and snapshot.get("status") == "ok":
+                self._ring.append(_ring_point(snapshot))
+                self._latest = snapshot
                 self._last_sample_ts = time.time()
                 self._samples_taken += 1
                 self._reachable = True
                 self._last_error = None
-            else:
+                self._backoff_failures = 0
+                self._backoff_until = 0.0
+            elif snapshot is not None and snapshot.get("status") == "disabled":
+                # Clean disabled state: serve it so the UI hides the
+                # engine/hardware UI; reachability/error stay untouched.
+                self._latest = snapshot
+                self._last_sample_ts = time.time()
+            elif snapshot is not None:
+                # status "error" from an explicitly configured provider:
+                # record it and keep serving the last good snapshot (stale).
                 self._reachable = False
-                self._last_error = " | ".join(errors) or "strata unreachable"
+                self._last_error = snapshot.get("error") or call_error or "provider failed"
+            elif call_error:
+                # The provider call itself failed (explicit provider): record.
+                self._reachable = False
+                self._last_error = call_error
         return self.latest()
+
+    def _disabled_snapshot(self) -> dict | None:
+        try:
+            module = self._module_for("none")
+            return module.fetch_snapshot(PROVIDER_CONFIG)
+        except Exception:  # pragma: no cover - the none adapter is builtin
+            return None
 
     def latest(self) -> dict | None:
         with self._lock:
@@ -402,6 +269,7 @@ class Sampler:
     def status(self) -> dict:
         with self._lock:
             now = time.time()
+            backing_off = self._provider == "auto" and now < self._backoff_until
             return {
                 "strata_url": STRATA_URL,
                 "running": self._thread is not None and self._thread.is_alive(),
@@ -415,6 +283,9 @@ class Sampler:
                 "ring_len": len(self._ring),
                 "samples_taken": self._samples_taken,
                 "idle_pause_s": CLIENT_IDLE_PAUSE_S,
+                "provider_configured": self._provider,
+                "provider": self._active_provider(),
+                "retry_after_s": round(self._backoff_until - now, 1) if backing_off else None,
             }
 
 
