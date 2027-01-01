@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [1.0.1] - 2027-01-01
+
 ### Added
 
 - Marketplace banner `docs/banner.png` (1200×600, 2:1) for the Hermes plugin catalog entry.

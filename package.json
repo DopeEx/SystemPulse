@@ -1,6 +1,6 @@
 {
   "name": "system-pulse",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Read-only Strata telemetry: system and hardware pulse for the Hermes desktop UI.",
   "type": "module",
   "scripts": {
