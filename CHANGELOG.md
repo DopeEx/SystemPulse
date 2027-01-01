@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Changed
+
+- Aligned the release workflow Python matrix with CI (3.11 and 3.14 instead of 3.12 and 3.13).
+- Reworded the README backend description to state that GPU resources stay untouched when idle.
+
 ## [1.0.1] - 2027-01-01
 
 ### Added
