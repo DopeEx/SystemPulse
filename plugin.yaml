@@ -3,11 +3,12 @@ version: 0.1.0
 manifest_version: 1
 kind: standalone
 description: >-
-  System Pulse backend: polls the local Strata control API (monitor + native
-  discovery) strictly read-only, keeps a 60-sample in-memory ring buffer, and
-  serves same-origin REST routes for the System Pulse desktop plugin
-  (GPU/VRAM/CPU/RAM/engine chips and the detail pane). Never wakes, loads or
-  unloads the engine — gaming mode stays untouched.
+  System Pulse backend: polls a local inference engine through a swappable
+  provider adapter (built-in: strata + none; custom adapters as single
+  Python files), strictly read-only, keeps a 60-sample in-memory ring
+  buffer, and serves same-origin REST routes for the System Pulse desktop
+  plugin (GPU/VRAM/CPU/RAM/engine chips and the detail pane). Never wakes,
+  loads or unloads the engine — gaming mode stays untouched.
 author: Hermes local build
 license: MPL-2.0
 requires_hermes: ">=0.22.5"
@@ -16,6 +17,21 @@ provides_tools: []
 provides_middleware: []
 provides_hooks: []
 config_schema:
+  inference_provider:
+    type: str
+    default: "auto"
+    description: >-
+      Inference provider adapter: "auto" (strata when reachable, else the
+      built-in "none" fallback with a short backoff, re-checked every poll),
+      "strata", "none", or the name of a custom adapter file (env:
+      SYSTEM_PULSE_INFERENCE_PROVIDER)
+  provider_path:
+    type: str
+    default: ""
+    description: >-
+      Directory (or single file) scanned first for custom provider adapters;
+      the default user drop-in dir is ~/.hermes/plugins/system-pulse/providers
+      (env: SYSTEM_PULSE_PROVIDER_PATH)
   strata_url:
     type: str
     default: "http://127.0.0.1:47831"
