@@ -53,9 +53,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the page's hardware board, with a locale-aware decimal separator.
 - The poller's ring buffer samples the engine's output throughput
   (`output_tps`), feeding the engine chip's popover sparkline.
+- Swappable inference-provider adapter layer (`providers/`): the built-in
+  `strata` adapter (the previous Strata sampler extracted 1:1 — same
+  endpoints, same snapshot) and the built-in `none` adapter (a clean
+  `disabled` snapshot for setups without a local engine — System Pulse
+  keeps running on session history and native session data). Custom
+  adapters are single Python files in a providers directory, searched
+  first; see `docs/CUSTOM_PROVIDERS.md` for the snapshot contract and a
+  minimal Ollama example.
+- `inference_provider` option in the plugin's `config_schema` (env:
+  `SYSTEM_PULSE_INFERENCE_PROVIDER`, default `auto`): `auto` resolves the
+  adapter per poll — `strata` while reachable, else the clean `none`
+  fallback — and re-checks reachability with a short backoff (5 s, doubling
+  per consecutive failure up to a 15 s cap), so a Strata that starts after
+  Hermes is picked up without a restart. `provider_path` (env:
+  `SYSTEM_PULSE_PROVIDER_PATH`) points at the custom-adapter directory.
+- Provider status in `/status`: `provider_configured`, the active `provider`
+  (per tick) and `retry_after_s` while `auto` backs off.
 
 ### Changed
 
+- The gateway sampler (`poller.py`) is now provider-agnostic: engine
+  sampling moved into the adapter layer, the sampler keeps ring buffer,
+  auto-pause and provider resolution.
 - The history page reads System Pulse's own native `/history` route instead of
   the perf-hud feed; the table and comparison use the native columns (cache,
   tokens, duration, calls, messages, tools) — per-session TPS/TTFT/tool-time
