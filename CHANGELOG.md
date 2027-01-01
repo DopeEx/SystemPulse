@@ -20,3 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   section in the live pane with ring-buffer sparklines plus the full Strata
   readout (temps, power, disk I/O, expert/context caches, engine instances and
   recent requests).
+- Hardware board on the System Pulse page: one tile per Strata metric (GPU
+  load, VRAM, CPU load, RAM, engine status, GPU temp, power, PCIe, disk I/O,
+  expert + conversation cache) with ring-buffer sparklines, rendered directly
+  above the session history table.
+- Poller sampling for the PCIe link (rx MB/s plus gen/width per GPU), SSD and
+  CPU temperatures, the Strata conversation cache (with `source: unavailable`
+  normalisation) and the engine process status; the pane's hardware detail
+  section shows the two new rows as well.
+
+### Fixed
+
+- The plugin module loaded cleanly again: the runtime loader does not export
+  React Query hooks from the SDK; the hardware/history queries now use plain
+  React polling (`useState` + `useEffect` + `setInterval`).

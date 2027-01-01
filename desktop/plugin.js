@@ -24,8 +24,9 @@
  *   - system/hardware: the plugin's own gateway backend
  *     `/api/plugins/system-pulse/*` polls the local Strata control API
  *     read-only (GPU/VRAM/CPU/RAM/engine + 60-sample ring buffer, auto-pause
- *     when no UI client is active). It feeds the five hardware footer chips
- *     and the pane's hardware detail section (sparklines + full readout).
+ *     when no UI client is active). It feeds the five hardware footer chips,
+ *     the pane's hardware detail section and the page's hardware board
+ *     (sparklines + full readout).
  *
  * Plain ESM, loaded uncompiled — UI is jsx() calls, not JSX syntax.
  * Only these imports resolve: @hermes/plugin-sdk, react, react/jsx-runtime.
@@ -312,6 +313,8 @@ function HardwareSection({ t }) {
   const { snapshot, samples, poller, isError } = useSystemData()
   const hw = (snapshot && snapshot.hardware) || {}
   const engine = (snapshot && snapshot.engine) || {}
+  const gpu0 = (hw.gpus || [])[0] || {}
+  const conv = snapshot && snapshot.conversation_cache
   const reachable = poller && poller.strata_reachable
 
   const series = {
@@ -337,11 +340,20 @@ function HardwareSection({ t }) {
         ? '—'
         : `${num(hw.disk_read_gbs)} R / ${num(hw.disk_write_mbs)} W MB/s`,
     ],
+    [t('hwPcie'), hw.pcie_rx_mbs == null ? '—' : `${num(hw.pcie_rx_mbs, 0)} MB/s${pcieSuffix(gpu0)}`],
     [
       t('hwExpertCache'),
       snapshot && snapshot.expert_cache && snapshot.expert_cache.total
         ? `${snapshot.expert_cache.used} / ${snapshot.expert_cache.total}`
         : '—',
+    ],
+    [
+      t('hwConvCache'),
+      conv && (conv.used != null || conv.total != null)
+        ? `${conv.used} / ${conv.total}`
+        : conv && conv.source === 'unavailable'
+          ? t('convUnavailable')
+          : '—',
     ],
     [
       t('hwContext'),
@@ -406,6 +418,152 @@ function HardwareSection({ t }) {
       ...(poller && poller.last_error
         ? [jsx('div', { className: 'text-(--ui-danger,#f87171)', children: poller.last_error })]
         : []),
+    ],
+  })
+}
+
+/** ' · Gen 3 x16'-style suffix for a PCIe value, from the first GPU block. */
+function pcieSuffix(gpu) {
+  if (!gpu || !gpu.pcie_gen) return ''
+  const gen = gpu.pcie_gen_max && gpu.pcie_gen_max !== gpu.pcie_gen ? `${gpu.pcie_gen}/${gpu.pcie_gen_max}` : String(gpu.pcie_gen)
+  return gpu.pcie_width ? ` · Gen ${gen} x${gpu.pcie_width}` : ` · Gen ${gen}`
+}
+
+/** One tile of the page's hardware board: label + current value + one or more
+ *  ring-buffer sparklines (stacked when several series are given). */
+function HardwareTile({ label, value, series, hint }) {
+  return jsxs('div', {
+    className: 'flex flex-col gap-1 border border-(--ui-stroke-secondary) p-2',
+    children: [
+      jsxs('div', {
+        className: 'flex items-baseline justify-between gap-2',
+        children: [
+          jsx('span', {
+            className: 'text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-quaternary)',
+            children: label,
+          }),
+          jsx('span', {
+            className: 'truncate tabular-nums text-(--ui-text-secondary)',
+            title: value,
+            children: value,
+          }),
+        ],
+      }),
+      ...(series.length
+        ? [
+            jsxs('div', {
+              className: 'flex flex-col gap-0.5',
+              children: series.map((values) => jsx(Sparkline, { values, width: 140, height: 22 })),
+            }),
+          ]
+        : []),
+      ...(hint ? [jsx('div', { className: 'text-[0.625rem] text-(--ui-text-quaternary)', children: hint })] : []),
+    ],
+  })
+}
+
+/** Hardware board above the session table on the System Pulse page: one tile
+ *  per Strata metric (GPU load, VRAM, CPU load, RAM, engine status, GPU temp,
+ *  power, PCIe, disk I/O, expert + conversation cache), each with a
+ *  ring-buffer sparkline. The 5 s poll also keeps the backend sampler awake. */
+function HardwareBoard({ t }) {
+  const { snapshot, samples, poller, isError } = useSystemData()
+  const hw = (snapshot && snapshot.hardware) || {}
+  const engine = (snapshot && snapshot.engine) || {}
+  const gpu0 = (hw.gpus || [])[0] || {}
+  const conv = snapshot && snapshot.conversation_cache
+  const expert = snapshot && snapshot.expert_cache
+  const reachable = poller && poller.strata_reachable
+
+  const series = (key, scale = 1) => samples.map((s) => (typeof s[key] === 'number' ? s[key] * scale : null))
+
+  const convValue =
+    conv && (conv.used != null || conv.total != null)
+      ? `${conv.used ?? '—'} / ${conv.total ?? '—'}`
+      : conv && conv.source === 'unavailable'
+        ? t('convUnavailable')
+        : '—'
+
+  const expertValue = expert && expert.total ? `${expert.used} / ${expert.total}` : '—'
+  const engineHint = [snapshot && snapshot.phase_label, engine.version, snapshot && snapshot.engine_status].filter(Boolean).join(' · ') || undefined
+
+  const tiles = [
+    { label: t('chipGpu'), value: hw.gpu_load == null ? '—' : `${Math.round(Number(hw.gpu_load))}%`, series: [series('gpu_load')] },
+    {
+      label: t('chipVram'),
+      value: hw.vram_used_gb == null ? '—' : hw.vram_total_gb ? `${num(hw.vram_used_gb)} / ${num(hw.vram_total_gb)} G` : `${num(hw.vram_used_gb)} G`,
+      series: [series('vram_used_gb')],
+    },
+    { label: t('chipCpu'), value: hw.cpu_load == null ? '—' : `${Math.round(Number(hw.cpu_load))}%`, series: [series('cpu_load')] },
+    {
+      label: t('chipRam'),
+      value: hw.ram_used_gb == null ? '—' : hw.ram_total_gb ? `${num(hw.ram_used_gb)} / ${num(hw.ram_total_gb)} G` : `${num(hw.ram_used_gb)} G`,
+      series: [series('ram_used_gb')],
+    },
+    {
+      label: t('hwEngineStatus'),
+      value: (snapshot && snapshot.phase) || '—',
+      series: [],
+      hint: engineHint,
+    },
+    {
+      label: t('hwTemp'),
+      value: hw.gpu_temp_c == null ? '—' : `${num(hw.gpu_temp_c, 0)} °C${hw.temp_limit_c ? ` / ${num(hw.temp_limit_c, 0)} °C` : ''}`,
+      series: [series('gpu_temp_c')],
+    },
+    {
+      label: t('hwPower'),
+      value: hw.power_w == null ? '—' : `${num(hw.power_w, 0)} W${hw.power_limit_w ? ` / ${num(hw.power_limit_w, 0)} W` : ''}`,
+      series: [series('power_w')],
+    },
+    {
+      label: t('hwPcie'),
+      value: hw.pcie_rx_mbs == null ? '—' : `${num(hw.pcie_rx_mbs, 0)} MB/s${pcieSuffix(gpu0)}`,
+      series: [series('pcie_rx_mbs')],
+    },
+    {
+      label: t('hwDisk'),
+      value:
+        hw.disk_read_gbs == null && hw.disk_write_mbs == null
+          ? '—'
+          : `${num(hw.disk_read_gbs * 1000, 1)} MB/s R · ${num(hw.disk_write_mbs, 1)} MB/s W`,
+      series: [series('disk_read_gbs', 1000), series('disk_write_mbs')],
+    },
+    { label: t('hwExpertCache'), value: expertValue, series: [series('expert_cache_used')] },
+    { label: t('hwConvCache'), value: convValue, series: [series('conv_cache_used')] },
+  ]
+
+  return jsxs('div', {
+    className: 'flex flex-col gap-2 border border-(--ui-stroke-secondary) p-2',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center justify-between gap-2',
+        children: [
+          jsx('span', {
+            className: 'text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-quaternary)',
+            children: t('secHardware'),
+          }),
+          jsx('span', {
+            className: cn(
+              'text-[0.6875rem] tabular-nums',
+              reachable ? 'text-(--ui-success,#4ade80)' : isError ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-warning,#fbbf24)'
+            ),
+            children: poller
+              ? poller.paused
+                ? t('pollerPaused')
+                : `${poller.ring_len}/${poller.ring_size} · ${poller.interval_s}s`
+              : '—',
+          }),
+        ],
+      }),
+      // auto-fill grid: no Tailwind breakpoint variants needed (the plugin is
+      // not part of the app's build), tiles flow 2..n columns with width.
+      jsx('div', {
+        className: 'grid gap-2',
+        style: { gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))' },
+        children: tiles.map((tile) => jsx(HardwareTile, tile)),
+      }),
+      ...(poller && poller.last_error ? [jsx('div', { className: 'text-(--ui-danger,#f87171)', children: poller.last_error })] : []),
     ],
   })
 }
@@ -615,6 +773,9 @@ function HistoryPage() {
     className: 'flex h-full flex-col gap-3 overflow-hidden p-4 text-xs',
     children: [
       header,
+      // Hardware board: Strata tiles + ring-buffer sparklines, directly above
+      // the session table (its 5 s poll also keeps the backend sampler awake).
+      jsx(HardwareBoard, { t }),
       jsx('div', {
         className: 'flex-1 overflow-auto',
         children: [
@@ -882,6 +1043,10 @@ export default {
         hwEngine: 'Engine',
         hwInstances: 'Instances',
         hwRecentRequests: 'Recent requests',
+        hwEngineStatus: 'Engine status',
+        hwPcie: 'PCIe',
+        hwConvCache: 'Conversation cache',
+        convUnavailable: 'not available',
         pollerPaused: 'poller paused',
       },
       de: {
@@ -942,6 +1107,10 @@ export default {
         hwEngine: 'Engine',
         hwInstances: 'Instanzen',
         hwRecentRequests: 'Letzte Anfragen',
+        hwEngineStatus: 'Engine-Status',
+        hwPcie: 'PCIe',
+        hwConvCache: 'Gesprächscache',
+        convUnavailable: 'nicht verfügbar',
         pollerPaused: 'Poller pausiert',
       },
     })

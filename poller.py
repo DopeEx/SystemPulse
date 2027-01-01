@@ -3,9 +3,9 @@
 A daemon poller samples the local Strata control API:
 
   - GET <strata_url>/api/monitor : engine phase/queue/throughput, context
-    usage, expert cache, the full hardware block (GPU utilisation, VRAM,
-    temperature, power, clock, fan, CPU load, RAM, disk I/O, energy) and the
-    recent request log.
+    usage, expert cache, conversation cache, the full hardware block (GPU
+    utilisation, VRAM, temperature, power, clock, fan, PCIe, CPU load, RAM,
+    disk I/O, energy) and the recent request log.
   - GET <strata_url>/api/native : engine version + running/installed
     instances (dynamic port, status, phase, free VRAM).
 
@@ -57,6 +57,8 @@ def _get_json(url: str, timeout: float):
 def _ring_point(monitor: dict) -> dict:
     """Sparkline-relevant metrics of one monitor frame."""
     hw = monitor.get("hardware") or {}
+    expert = monitor.get("expertCache") or {}
+    conv = monitor.get("conversationCache") or {}
     return {
         "ts": time.time(),
         "phase": monitor.get("phase"),
@@ -68,7 +70,24 @@ def _ring_point(monitor: dict) -> dict:
         "ram_total_gb": hw.get("ramTotalGb"),
         "gpu_temp_c": hw.get("gpuTempC"),
         "power_w": hw.get("powerW"),
+        "pcie_rx_mbs": hw.get("pcieRxMbs"),
+        "disk_read_gbs": hw.get("diskReadGbs"),
+        "disk_write_mbs": hw.get("diskWriteMbs"),
+        "expert_cache_used": expert.get("used"),
+        "conv_cache_used": conv.get("used"),
+        "conv_cache_total": conv.get("total"),
     }
+
+
+def _cache_view(cache) -> dict:
+    """Normalise a Strata cache block (expert or conversation) for the UI.
+
+    Strata reports ``{"source": "unavailable"}`` when the engine is not
+    running; the numeric keys are then absent or null.
+    """
+    if not isinstance(cache, dict):
+        return {"source": None, "used": None, "total": None}
+    return {"source": cache.get("source"), "used": cache.get("used"), "total": cache.get("total")}
 
 
 def _request_view(r: dict) -> dict:
@@ -115,16 +134,17 @@ def _build_snapshot(monitor: dict, native: dict) -> dict:
     gpus = hw.get("gpus") or []
     queue = monitor.get("queue") or {}
     ctx = monitor.get("context") or {}
-    cache = monitor.get("expertCache") or {}
     return {
         "ts": time.time(),
         "phase": monitor.get("phase"),
         "phase_label": monitor.get("phaseLabel"),
+        "engine_status": (monitor.get("engine") or {}).get("status"),
         "queue": {"running": queue.get("running"), "waiting": queue.get("waiting")},
         "output_tps": monitor.get("outputTps"),
         "prompt_tps": monitor.get("promptTps"),
         "context": {"used": ctx.get("usedTokens"), "max": ctx.get("maxTokens"), "pct": ctx.get("pct")},
-        "expert_cache": {"used": cache.get("used"), "total": cache.get("total")},
+        "expert_cache": _cache_view(monitor.get("expertCache")),
+        "conversation_cache": _cache_view(monitor.get("conversationCache")),
         "hardware": {
             "gpu_load": hw.get("gpuLoad"),
             "vram_used_gb": hw.get("vramUsedGb"),
@@ -138,6 +158,9 @@ def _build_snapshot(monitor: dict, native: dict) -> dict:
             "ram_total_gb": hw.get("ramTotalGb"),
             "disk_read_gbs": hw.get("diskReadGbs"),
             "disk_write_mbs": hw.get("diskWriteMbs"),
+            "pcie_rx_mbs": hw.get("pcieRxMbs"),
+            "ssd_temp_c": hw.get("ssdTempC"),
+            "cpu_temp_c": hw.get("cpuTempC"),
             "energy_wh": hw.get("energyWh"),
             "gpus": [
                 {
@@ -147,6 +170,10 @@ def _build_snapshot(monitor: dict, native: dict) -> dict:
                     "power_w": g.get("powerW"),
                     "clock_mhz": g.get("clockMhz"),
                     "fan_pct": g.get("fanPct"),
+                    "pcie_gen": g.get("pcieGen"),
+                    "pcie_gen_max": g.get("pcieGenMax"),
+                    "pcie_width": g.get("pcieWidth"),
+                    "pcie_rx_mbs": g.get("pcieRxMbs"),
                 }
                 for g in gpus
             ],

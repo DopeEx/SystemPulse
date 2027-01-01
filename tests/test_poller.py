@@ -30,6 +30,8 @@ class BuildSnapshotTests(unittest.TestCase):
             "queue": {"running": 0, "waiting": 0},
             "context": {"usedTokens": 100, "maxTokens": 32768, "pct": 0},
             "expertCache": {"used": 2, "total": 64},
+            "conversationCache": {"source": "unavailable"},
+            "engine": {"status": "stopped"},
             "hardware": {
                 "gpuLoad": 26,
                 "vramUsedGb": 14.3,
@@ -39,7 +41,19 @@ class BuildSnapshotTests(unittest.TestCase):
                 "ramTotalGb": 63.9,
                 "gpuTempC": 45.4,
                 "powerW": 177.0,
-                "gpus": [{"utilizationPct": 26, "memoryUsedGb": 14.3}],
+                "pcieRxMbs": 79,
+                "diskReadGbs": 0.1,
+                "diskWriteMbs": 50,
+                "gpus": [
+                    {
+                        "utilizationPct": 26,
+                        "memoryUsedGb": 14.3,
+                        "pcieGen": 3,
+                        "pcieGenMax": 3,
+                        "pcieWidth": 16,
+                        "pcieRxMbs": 7828,
+                    }
+                ],
             },
             "requests": [{"id": "r1", "tokensIn": 5, "tokensOut": 10, "durationMs": 100, "tps": 10}],
         }
@@ -48,17 +62,43 @@ class BuildSnapshotTests(unittest.TestCase):
         self.assertEqual(snap["phase"], "idle")
         self.assertEqual(snap["hardware"]["gpu_load"], 26)
         self.assertEqual(snap["hardware"]["vram_used_gb"], 14.3)
+        self.assertEqual(snap["hardware"]["pcie_rx_mbs"], 79)
+        self.assertEqual(snap["hardware"]["gpus"][0]["pcie_gen"], 3)
+        self.assertEqual(snap["hardware"]["gpus"][0]["pcie_rx_mbs"], 7828)
         self.assertEqual(snap["engine"]["version"], "0.1.100")
         self.assertEqual(snap["engine"]["instances"][0]["port"], 18500)
+        self.assertEqual(snap["engine_status"], "stopped")
+        self.assertEqual(snap["conversation_cache"]["source"], "unavailable")
+        self.assertIsNone(snap["conversation_cache"]["used"])
         self.assertEqual(len(snap["requests"]), 1)
         self.assertEqual(snap["requests"][0]["tokens_out"], 10)
 
     def test_ring_point_extracts_metrics(self):
         mod = _load_poller()
-        monitor = {"phase": "busy", "hardware": {"gpuLoad": 90, "vramUsedGb": 15.0, "cpuLoad": 40}}
+        monitor = {
+            "phase": "busy",
+            "expertCache": {"used": 5, "total": 64},
+            "conversationCache": {"used": 12, "total": 40},
+            "hardware": {
+                "gpuLoad": 90,
+                "vramUsedGb": 15.0,
+                "cpuLoad": 40,
+                "gpuTempC": 60,
+                "powerW": 200,
+                "pcieRxMbs": 120,
+                "diskReadGbs": 0.05,
+                "diskWriteMbs": 80,
+            },
+        }
         point = mod._ring_point(monitor)
         self.assertEqual(point["gpu_load"], 90)
         self.assertEqual(point["vram_used_gb"], 15.0)
+        self.assertEqual(point["gpu_temp_c"], 60)
+        self.assertEqual(point["power_w"], 200)
+        self.assertEqual(point["pcie_rx_mbs"], 120)
+        self.assertEqual(point["disk_write_mbs"], 80)
+        self.assertEqual(point["expert_cache_used"], 5)
+        self.assertEqual(point["conv_cache_used"], 12)
         self.assertIn("ts", point)
 
 
