@@ -17,10 +17,12 @@
  *     context window, token counters, calls, cost). Fed by the gateway's
  *     `session.usage` frames; no RPC, no polling, follows the user between
  *     tiles. Null on a draft / unresolved session.
- *   - history (TRANSITIONAL): the perf-hud plugin REST feed
- *     (`/api/plugins/perf-hud/history`) until the native history view is
- *     verified live; then perf-hud is removed. Per-session TTFT, tool time
- *     and duration are NOT in the native usage frames.
+ *   - history: NATIVE — this plugin's own gateway backend
+ *     `/api/plugins/system-pulse/history` reads the Hermes state store
+ *     (`/opt/data/state.db`, sessions table) read-only: per-session tokens,
+ *     cache-hit rate, messages, tool calls, API calls, duration and
+ *     estimated cost. Per-session TTFT and tool time are not recorded in
+ *     the state store and were dropped with the perf-hud transition.
  *   - system/hardware: the plugin's own gateway backend
  *     `/api/plugins/system-pulse/*` polls the local Strata control API
  *     read-only (GPU/VRAM/CPU/RAM/engine + 60-sample ring buffer, auto-pause
@@ -51,7 +53,6 @@ import { useEffect, useState, useMemo } from 'react'
 
 const ID = 'system-pulse' // must match the folder name
 const ROUTE = '/system-pulse'
-const SOURCE = 'perf-hud' // history page only — the live feed is native (see header)
 const HISTORY_LIMIT = 50
 
 // ------------------------------------------------------------------ helpers
@@ -89,32 +90,13 @@ const clock = (ts) => {
   return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
 }
 
-const bytes = (n) => {
-  const v = Number(n || 0)
-  if (v < 1024) return `${v} B`
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} kB`
-  return `${(v / 1024 / 1024).toFixed(1)} MB`
-}
-
 const shortId = (id) => (id ? String(id).slice(0, 8) : '—')
 
 // ---------------------------------------------------------------- data layer
 
-/** Same-origin REST into the perf-hud namespace — HISTORY ONLY (the live feed
- *  is the native `host.state.focusedUsage` atom; no events, no polling).
- *  The Webapp fetch rides the sign-in cookie. */
-async function api(path) {
-  const res = await fetch(`/api/plugins/${SOURCE}${path}`, { credentials: 'same-origin' })
-  if (!res.ok) {
-    throw new Error(res.status === 401 ? 'auth' : res.status === 404 ? 'missing' : `http-${res.status}`)
-  }
-  return res.json()
-}
-
-// ------------------------------------------------------- hardware data layer
-
 /** Same-origin REST into the System Pulse backend namespace (this plugin's own
- *  gateway routes). The Webapp fetch rides the sign-in cookie. */
+ *  gateway routes — hardware snapshot + native session history). The Webapp
+ *  fetch rides the sign-in cookie. */
 async function systemApi(path) {
   const res = await fetch(`/api/plugins/${ID}${path}`, { credentials: 'same-origin' })
   if (!res.ok) {
@@ -723,30 +705,27 @@ function LivePane() {
 
 /** Metric bias for the comparison: 'up' = higher is better, 'down' = lower is better. */
 const METRIC_BIAS = {
-  tps_core: 'up',
-  ttft_ms: 'down',
   cache_hit_pct: 'up',
   output_tokens: 'neutral',
   duration_ms: 'neutral',
-  llm_calls: 'neutral',
-  tool_time_ms: 'neutral',
+  api_call_count: 'neutral',
+  message_count: 'neutral',
+  tool_call_count: 'neutral',
 }
 
 const COMPARE_METRICS = [
-  ['tps_core', 'tps'],
-  ['ttft_ms', 'ttft'],
   ['cache_hit_pct', 'cacheHit'],
   ['input_tokens', 'tokensIn'],
   ['output_tokens', 'tokensOut'],
   ['duration_ms', 'colDuration'],
-  ['llm_calls', 'llmCalls'],
-  ['tool_time_ms', 'toolTime'],
+  ['api_call_count', 'colCalls'],
+  ['message_count', 'colMessages'],
+  ['tool_call_count', 'colTools'],
 ]
 
 function fmtMetric(key, value) {
-  if (key === 'tps_core') return `${num(value)} t/s`
   if (key === 'cache_hit_pct') return pct(value)
-  if (key === 'ttft_ms' || key === 'duration_ms' || key === 'tool_time_ms') return duration(value)
+  if (key === 'duration_ms') return duration(value)
   if (key === 'input_tokens' || key === 'output_tokens') return tokens(value)
   return int(value)
 }
@@ -754,7 +733,7 @@ function fmtMetric(key, value) {
 function HistoryPage() {
   const t = usePluginI18n(ID)
 
-  const { data, isError, refresh } = usePollingQuery(() => api(`/history?limit=${HISTORY_LIMIT}`), 30_000)
+  const { data, isError, refresh } = usePollingQuery(() => systemApi(`/history?limit=${HISTORY_LIMIT}`), 30_000)
 
   const [sortKey, setSortKey] = useState('updated_at')
   const [sortDir, setSortDir] = useState(-1) // -1 = descending
@@ -799,7 +778,7 @@ function HistoryPage() {
             ? jsx('span', {
                 className: 'tabular-nums',
                 title: store.path ? `History: ${store.path}` : undefined,
-                children: t('storeNote', `${store.sessions}/${store.max_sessions}`, bytes(store.bytes)),
+                children: t('storeNote', `${store.sessions}/${store.max_sessions}`),
               })
             : null,
           store && store.last_error
@@ -873,13 +852,12 @@ function HistoryTable({ t, rows, sortKey, sortDir, toggleSort, selected, toggleS
     children: [
       cell('updated_at', t('colStarted')),
       jsx('th', { className: 'px-2 py-1 font-medium text-(--ui-text-tertiary)', children: t('colModel') }),
-      cell('tps_core', t('colTps')),
-      cell('ttft_ms', t('colTtft')),
       cell('cache_hit_pct', t('colCache')),
       jsx('th', { className: 'px-2 py-1 font-medium text-(--ui-text-tertiary)', children: t('colTokens') }),
       cell('duration_ms', t('colDuration')),
-      cell('llm_calls', t('colCalls')),
-      cell('tool_time_ms', t('colToolTime')),
+      cell('api_call_count', t('colCalls')),
+      cell('message_count', t('colMessages')),
+      cell('tool_call_count', t('colTools')),
     ],
   })
 
@@ -898,13 +876,12 @@ function HistoryTable({ t, rows, sortKey, sortDir, toggleSort, selected, toggleS
           children: shortId(r.session_id),
         }),
         jsx('td', { className: 'max-w-[14em] truncate px-2 py-1 text-(--ui-text-secondary)', children: r.model || '—' }),
-        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: fmtMetric('tps_core', r.tps_core) }),
-        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: fmtMetric('ttft_ms', r.ttft_ms) }),
         jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: fmtMetric('cache_hit_pct', r.cache_hit_pct) }),
         jsx('td', { className: 'whitespace-nowrap px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: `${tokens(r.input_tokens)} → ${tokens(r.output_tokens)}` }),
         jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: fmtMetric('duration_ms', r.duration_ms) }),
-        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: int(r.llm_calls) }),
-        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: fmtMetric('tool_time_ms', r.tool_time_ms) }),
+        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: int(r.api_call_count) }),
+        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: int(r.message_count) }),
+        jsx('td', { className: 'px-2 py-1 tabular-nums text-(--ui-text-secondary)', children: int(r.tool_call_count) }),
       ],
     })
   })
@@ -921,15 +898,16 @@ function DetailPanel({ t, row }) {
     [t('colModel'), row.model || '—'],
     ['Provider', row.provider || '—'],
     [t('colStarted'), clock(row.started_at)],
-    ['Updated', clock(row.updated_at)],
+    [t('lastActivity'), clock(row.updated_at)],
     [t('colDuration'), duration(row.duration_ms)],
-    [t('colTps'), `${num(row.tps_core)} t/s`],
-    [t('colTtft'), duration(row.ttft_ms)],
     [t('colCache'), pct(row.cache_hit_pct)],
     [t('tokensIn'), tokens(row.input_tokens)],
     [t('tokensOut'), tokens(row.output_tokens)],
-    [t('colCalls'), int(row.llm_calls)],
-    [t('toolTime'), duration(row.tool_time_ms)],
+    [t('tokensReasoning'), tokens(row.reasoning_tokens)],
+    [t('colCalls'), int(row.api_call_count)],
+    [t('colMessages'), int(row.message_count)],
+    [t('colTools'), int(row.tool_call_count)],
+    [t('cost'), row.cost_usd != null ? `$${num(row.cost_usd, 2)}` : '—'],
   ]
 
   return jsxs('div', {
@@ -1045,7 +1023,7 @@ export default {
   id: ID, // must match the folder name
   name: 'System Pulse',
   description:
-    'Session performance pane (native feed), Strata system-monitor backend, history/comparison page (transitional: perf-hud).',
+    'Session performance pane (native feed), Strata system-monitor backend, native session history/comparison page (state.db).',
 
   register(ctx) {
     ctx.i18n.register({
@@ -1058,7 +1036,6 @@ export default {
         secTokens: 'Tokens',
         secCalls: 'Calls & cost',
         tps: 'TPS',
-        ttft: 'TTFT',
         latency: 'Latency',
         latencyHint: 'mean API-call latency over the session',
         cacheHit: 'Cache-Hit-Rate',
@@ -1069,29 +1046,29 @@ export default {
         compressions: 'Compressions',
         tokensIn: 'Tokens In',
         tokensOut: 'Tokens Out',
+        tokensReasoning: 'Reasoning',
         tokensTotal: 'Total',
         llmCalls: 'LLM-Calls',
-        toolTime: 'Tool-Time',
         cost: 'Cost',
-        sourceNote: 'Live: native dashboard feed (focused session) · History: perf-hud.',
+        sourceNote: 'Live: native dashboard feed (focused session) · History: System Pulse (state.db).',
         pageTitle: 'Session history',
         refresh: 'Refresh',
-        storeNote: (count, size) => `${count} sessions · ${size}`,
+        storeNote: (count) => `${count} sessions`,
         selectHint: 'Select one more session to compare.',
         selectHintNone: 'Click rows to select up to two sessions for comparison.',
-        emptyHint: 'No sessions recorded yet — perf-hud stores metadata as you chat.',
+        emptyHint: 'No sessions recorded yet — the state store records metadata as you chat.',
         detailTitle: 'Session details',
         compareTitle: 'Comparison (A → B, Δ)',
         colSession: 'Session',
         colModel: 'Model',
         colStarted: 'Started',
+        lastActivity: 'Last activity',
         colDuration: 'Duration',
-        colTps: 'TPS',
-        colTtft: 'TTFT',
         colCache: 'Cache',
         colTokens: 'Tokens',
         colCalls: 'Calls',
-        colToolTime: 'Tool time',
+        colMessages: 'Messages',
+        colTools: 'Tool calls',
         // hardware (Strata backend feed)
         chipGpu: 'GPU',
         chipVram: 'VRAM',
@@ -1122,7 +1099,6 @@ export default {
         secTokens: 'Tokens',
         secCalls: 'Calls & Kosten',
         tps: 'TPS',
-        ttft: 'TTFT',
         latency: 'Latenz',
         latencyHint: 'mittlere API-Call-Latenz über die Session',
         cacheHit: 'Cache-Hit-Rate',
@@ -1133,29 +1109,29 @@ export default {
         compressions: 'Kompressionen',
         tokensIn: 'Tokens In',
         tokensOut: 'Tokens Out',
+        tokensReasoning: 'Reasoning',
         tokensTotal: 'Gesamt',
         llmCalls: 'LLM-Calls',
-        toolTime: 'Tool-Zeit',
         cost: 'Kosten',
-        sourceNote: 'Live: native Dashboard-Quelle (fokussierte Session) · Verlauf: perf-hud.',
+        sourceNote: 'Live: native Dashboard-Quelle (fokussierte Session) · Verlauf: System Pulse (state.db).',
         pageTitle: 'Session-Verlauf',
         refresh: 'Aktualisieren',
-        storeNote: (count, size) => `${count} Sessions · ${size}`,
+        storeNote: (count) => `${count} Sessions`,
         selectHint: 'Wähle eine weitere Session für den Vergleich.',
         selectHintNone: 'Klicke Zeilen, um bis zu zwei Sessions für den Vergleich zu wählen.',
-        emptyHint: 'Noch keine Sessions erfasst — perf-hud speichert Metadaten beim Chatten.',
+        emptyHint: 'Noch keine Sessions erfasst — der State-Store sammelt Metadaten beim Chatten.',
         detailTitle: 'Session-Details',
         compareTitle: 'Vergleich (A → B, Δ)',
         colSession: 'Session',
         colModel: 'Modell',
         colStarted: 'Start',
+        lastActivity: 'Letzte Aktivität',
         colDuration: 'Dauer',
-        colTps: 'TPS',
-        colTtft: 'TTFT',
         colCache: 'Cache',
         colTokens: 'Tokens',
         colCalls: 'Calls',
-        colToolTime: 'Tool-Zeit',
+        colMessages: 'Nachrichten',
+        colTools: 'Tool-Calls',
         // Hardware (Strata-Backend-Feed)
         chipGpu: 'GPU',
         chipVram: 'VRAM',

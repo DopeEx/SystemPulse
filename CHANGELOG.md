@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A subtle 12px Tabler icon in front of each of the five footer hardware chip
   values (GPU card, VRAM stick, CPU chip, RAM stack, engine pulse line) so the
   chips stay distinguishable at a glance.
+- Native session history: the gateway backend serves `GET /history` from the
+  Hermes state store (`/opt/data/state.db`, strictly read-only) — per-session
+  tokens, cache-hit rate, messages, tool calls, API calls, duration and
+  estimated cost, newest activity first (hidden sessions excluded).
+
+### Changed
+
+- The history page reads System Pulse's own native `/history` route instead of
+  the perf-hud feed; the table and comparison use the native columns (cache,
+  tokens, duration, calls, messages, tools) — per-session TPS/TTFT/tool-time
+  are not recorded in the state store and were dropped.
 
 ### Fixed
 

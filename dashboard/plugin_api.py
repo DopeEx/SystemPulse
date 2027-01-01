@@ -8,6 +8,8 @@ Routes:
                   pane/chips data door; when the poller is paused or stale it
                   triggers one immediate synchronous sample first, so the UI
                   always gets fresh data on demand.
+  GET  /history — native session history from the Hermes state store
+                  (``history.py``, strictly read-only on /opt/data/state.db).
   GET  /status  — poller status only (cheap liveness probe).
   POST /refresh — force one synchronous sample.
 
@@ -28,7 +30,24 @@ from fastapi import APIRouter
 router = APIRouter()
 
 POLLER_MODULE = "hermes_system_pulse_poller"
+HISTORY_MODULE = "hermes_system_pulse_history"
 _sampler = None
+_history = None
+
+
+def _history():
+    """The native history module; imports the sibling history.py exactly once."""
+    global _history
+    if _history is None:
+        path = Path(__file__).resolve().parent.parent / "history.py"
+        spec = importlib.util.spec_from_file_location(HISTORY_MODULE, path)
+        if spec is None or spec.loader is None:  # pragma: no cover - broken install
+            raise RuntimeError("system-pulse history.py is missing")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[HISTORY_MODULE] = module
+        spec.loader.exec_module(module)
+        _history = module
+    return _history
 
 
 def _poller():
@@ -69,6 +88,12 @@ def status() -> Dict[str, Any]:
     sampler = _poller()
     sampler.touch()
     return {"ok": True, "poller": sampler.status()}
+
+
+@router.get("/history")
+def history(limit: int | None = None) -> Dict[str, Any]:
+    mod = _history()
+    return mod.history(limit)
 
 
 @router.post("/refresh")
