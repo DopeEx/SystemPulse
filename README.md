@@ -25,8 +25,19 @@ local hardware status into the Hermes Web UI.
 - **Swappable providers** — the built-in `strata` and `none` adapters, plus
   custom adapters as single Python files (e.g. an Ollama readout): see
   [docs/CUSTOM_PROVIDERS.md](docs/CUSTOM_PROVIDERS.md). `auto` (the default)
-  re-checks reachability on every poll and degrades cleanly, so a Strata
+  re-checks reachability on every poll and degrades cleanly, so a provider
   that starts after Hermes is picked up without a restart.
+
+## Screenshots
+
+Captured at 1920×1080 by the repo's screenshot harness
+([`tools/render-screenshots/`](tools/render-screenshots/RENDER.md)), which
+renders the real `desktop/plugin.js` against deterministic, anonymised demo
+data — no live system involved:
+
+![System Pulse dashboard — hardware board above the session history table](docs/screenshot-dashboard.png)
+
+![Status-bar hardware chips with the VRAM popover open](docs/screenshot-chips.png)
 
 ## Layout
 
