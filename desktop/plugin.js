@@ -239,6 +239,16 @@ function useSystemData() {
   return { snapshot, samples, poller, isError }
 }
 
+/** True when the engine/hardware UI should render: a snapshot exists and its
+ *  provider is not the cleanly disabled one (the built-in 'none' adapter, or
+ *  'auto' while the configured engine is unreachable — then the backend
+ *  serves status 'disabled' instead of errors). Individual null metric
+ *  fields still render as '—'; only the whole disabled state hides the
+ *  chips/section/tiles so no red errors appear. A null snapshot (backend not
+ *  reachable yet, or an explicitly pinned provider that never answered)
+ *  keeps the previous behaviour. */
+const hasHardware = (snapshot) => !snapshot || snapshot.status !== 'disabled'
+
 /** Compact memory readout in the native context-chip style: `~14.5/16.0G`
  *  plus, when the bars pref is on, `[████░░] ~91%` — no spaces around the
  *  slash, `~` marks the value as sampled (5 s poll interval, like the native
@@ -573,12 +583,15 @@ function HardwareChip({ metric, labelKey }) {
   const t = usePluginI18n(ID)
   const { snapshot, samples } = useSystemData()
   const showBars = useShowMemoryBars()
+  const { open, setOpen, anchorRef, panelRef } = useChipPopover()
+  // No inference provider active (none adapter, or auto while the engine is
+  // offline): the chip stays hidden instead of showing dashes or red errors.
+  if (!hasHardware(snapshot)) return null
   const hw = (snapshot && snapshot.hardware) || {}
   const value = chipValue(snapshot, metric, showBars)
   // VRAM/RAM ride the native context chip's two tones: numbers in the chip's
   // own colour, bar + percent in the muted detail tone (no data -> plain value).
   const mem = metric === 'vram' || metric === 'ram' ? memoryChipParts(hw, metric, showBars) : null
-  const { open, setOpen, anchorRef, panelRef } = useChipPopover()
   const label = t(labelKey)
   return jsx(Fragment, {
     children: [
@@ -625,6 +638,9 @@ function HardwareChip({ metric, labelKey }) {
  *  of the Strata readout (temps, power, disk I/O, caches, engine, requests). */
 function HardwareSection({ t }) {
   const { snapshot, samples, poller, isError } = useSystemData()
+  // No inference provider active: the whole hardware section hides (session
+  // data above/below keeps working) instead of showing dashes + red errors.
+  if (!hasHardware(snapshot)) return null
   const hw = (snapshot && snapshot.hardware) || {}
   const engine = (snapshot && snapshot.engine) || {}
   const gpu0 = (hw.gpus || [])[0] || {}
@@ -782,6 +798,9 @@ function HardwareTile({ label, value, series, hint }) {
  *  ring-buffer sparkline. The 5 s poll also keeps the backend sampler awake. */
 function HardwareBoard({ t }) {
   const { snapshot, samples, poller, isError } = useSystemData()
+  // No inference provider active: the board hides and the page keeps the
+  // native session history instead of showing dashes + red errors.
+  if (!hasHardware(snapshot)) return null
   const hw = (snapshot && snapshot.hardware) || {}
   const engine = (snapshot && snapshot.engine) || {}
   const gpu0 = (hw.gpus || [])[0] || {}
