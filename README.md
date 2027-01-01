@@ -1,7 +1,7 @@
 [![CI](https://github.com/DopeEx/SystemPulse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DopeEx/SystemPulse/actions/workflows/ci.yml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Python](https://img.shields.io/badge/dynamic/yaml?url=https%3A%2F%2Fraw.githubusercontent.com%2FDopeEx%2FSystemPulse%2Fmain%2F.github%2Fworkflows%2Fci.yml&query=%24.jobs.checks.strategy.matrix%5B%27python-version%27%5D&label=python&color=blue)](.github/workflows/ci.yml)
-[![License: MPL-2.0](https://img.shields.io/github/license/DopeEx/SystemPulse)](LICENSE)
+[![License: MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-blue)](LICENSE)
 
 # System Pulse
 
