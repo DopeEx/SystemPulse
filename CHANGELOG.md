@@ -70,6 +70,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SYSTEM_PULSE_PROVIDER_PATH`) points at the custom-adapter directory.
 - Provider status in `/status`: `provider_configured`, the active `provider`
   (per tick) and `retry_after_s` while `auto` backs off.
+- Reproducible screenshot harness (`tools/render-screenshots/`): serves the
+  real `desktop/plugin.js` in a browser against deterministic, anonymised
+  demo data (fixed PRNG seed, `demo-*` session ids, loopback-only server)
+  with minimal React/SDK shims — `node server.mjs` + a 1920×1080 viewport
+  captures `docs/screenshot-dashboard.png` and `docs/screenshot-chips.png`.
 
 ### Changed
 
@@ -101,6 +106,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CI Python matrix follows the Hermes spec (`>=3.11,<3.15` → 3.11 + 3.14)
   instead of the EDFlightControl template's versions, and the README now
   carries the standard status badges (CI, Ruff, Python, license).
+- Provider-neutral wording in the manifest and README: the config
+  descriptions and the layout note say "provider" where they mean the
+  adapter layer, not Strata specifically (the `strata` tag stays — the
+  built-in adapter is named after it).
 
 ### Fixed
 

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>System Pulse — screenshot harness</title>
+    <link rel="stylesheet" href="theme.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "@hermes/plugin-sdk": "./shims/plugin-sdk.mjs",
+          "react": "./shims/react.mjs",
+          "react/jsx-runtime": "./shims/jsx-runtime.mjs"
+        }
+      }
+    </script>
+    <style>
+      body {
+        display: flex;
+        flex-direction: column;
+      }
+    </style>
+    <script>
+      window.__errors = [];
+      window.addEventListener('error', (e) => window.__errors.push(String(e.message || e.error)));
+      window.addEventListener('unhandledrejection', (e) => window.__errors.push('rejection: ' + String(e.reason)));
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="statusbar"></div>
+    <script type="module" src="harness.mjs"></script>
+  </body>
+</html>

@@ -12,7 +12,7 @@ description: >-
 author: Hermes local build
 license: MPL-2.0
 requires_hermes: ">=0.22.5"
-tags: [telemetry, hardware, gpu, strata, monitoring, desktop]
+tags: [telemetry, hardware, gpu, strata, inference, monitoring, desktop]
 provides_tools: []
 provides_middleware: []
 provides_hooks: []
@@ -39,7 +39,7 @@ config_schema:
   poll_interval_s:
     type: int
     default: 5
-    description: "Seconds between Strata samples while a UI client is active (env: SYSTEM_PULSE_POLL_INTERVAL)"
+    description: "Seconds between provider samples while a UI client is active (env: SYSTEM_PULSE_POLL_INTERVAL)"
   ring_size:
     type: int
     default: 60
@@ -47,7 +47,7 @@ config_schema:
   client_idle_pause_s:
     type: int
     default: 60
-    description: "Stop Strata polling after this many seconds without a UI request (env: SYSTEM_PULSE_CLIENT_IDLE_PAUSE)"
+    description: "Stop provider polling after this many seconds without a UI request (env: SYSTEM_PULSE_CLIENT_IDLE_PAUSE)"
   show_memory_bars:
     type: bool
     default: true

@@ -17,6 +17,15 @@ export default [
     },
   },
   {
+    // screenshot harness: browser-side shims + node-side server/capture
+    files: ['tools/render-screenshots/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      globals: { ...globals.browser, ...globals.node },
+    },
+  },
+  {
     ignores: ['**/node_modules/**'],
   },
 ];
