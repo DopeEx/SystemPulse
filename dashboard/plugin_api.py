@@ -32,13 +32,21 @@ router = APIRouter()
 POLLER_MODULE = "hermes_system_pulse_poller"
 HISTORY_MODULE = "hermes_system_pulse_history"
 _sampler = None
-_history = None
+_history_module = None
 
 
 def _history():
-    """The native history module; imports the sibling history.py exactly once."""
-    global _history
-    if _history is None:
+    """The native history module; imports the sibling history.py exactly once.
+
+    The cache lives in ``_history_module`` — a name distinct from this loader
+    function. When both shared the single name ``_history``, the ``def`` below
+    rebound the module global to the function, so the ``is None`` guard never
+    fired: the loader handed back the function instead of the module and the
+    ``/history`` route died with ``AttributeError`` (HTTP 500). Mirrors the
+    ``_poller``/``_sampler`` pair, which keeps cache and function apart.
+    """
+    global _history_module
+    if _history_module is None:
         path = Path(__file__).resolve().parent.parent / "history.py"
         spec = importlib.util.spec_from_file_location(HISTORY_MODULE, path)
         if spec is None or spec.loader is None:  # pragma: no cover - broken install
@@ -46,8 +54,8 @@ def _history():
         module = importlib.util.module_from_spec(spec)
         sys.modules[HISTORY_MODULE] = module
         spec.loader.exec_module(module)
-        _history = module
-    return _history
+        _history_module = module
+    return _history_module
 
 
 def _poller():

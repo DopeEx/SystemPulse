@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The session-history page loads again: the `/history` route's lazy import kept
+  its module cache and loader function under the single name `_history`, so the
+  `def` rebound the cache to the function, the import guard never fired, and the
+  route answered 500 (`'function' object has no attribute 'history'`). The cache
+  now lives in `_history_module`, mirroring the `_poller`/`_sampler` pair — and a
+  new `tests/test_plugin_api.py` covers the route wiring that `test_history.py`
+  (standalone module tests) never exercised.
 - The plugin module loaded cleanly again: the runtime loader does not export
   React Query hooks from the SDK; the hardware/history queries now use plain
   React polling (`useState` + `useEffect` + `setInterval`).
