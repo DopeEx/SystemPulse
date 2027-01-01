@@ -32,3 +32,7 @@ config_schema:
     type: int
     default: 60
     description: "Stop Strata polling after this many seconds without a UI request (env: SYSTEM_PULSE_CLIENT_IDLE_PAUSE)"
+  show_memory_bars:
+    type: bool
+    default: true
+    description: "Show the compact usage bar on the VRAM/RAM statusbar chips (desktop plugin reads this value; backend does not use it)"

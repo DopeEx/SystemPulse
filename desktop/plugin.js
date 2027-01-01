@@ -8,8 +8,9 @@
  *      session's current numbers (native `host.state.focusedUsage` feed).
  *   2. A full page (sidebar nav row + ⌘K command) with the session
  *      history, per-row details and a two-session comparison.
- *   3. Footer status-bar chips — each individually toggleable via the
- *      bar's right-click show/hide menu.
+ *   3. Footer status-bar chips — five individually toggleable Strata metrics
+ *      (GPU, VRAM, CPU, RAM, engine): hover shows a short label tooltip,
+ *      click opens a metric popover (sparkline + detail rows).
  *
  * Data sources:
  *   - live session: NATIVE — the SDK's `host.state.focusedUsage` atom: the
@@ -49,7 +50,7 @@ import {
   PALETTE_AREA,
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef, Fragment } from 'react'
 
 const ID = 'system-pulse' // must match the folder name
 const ROUTE = '/system-pulse'
@@ -91,6 +92,99 @@ const clock = (ts) => {
 }
 
 const shortId = (id) => (id ? String(id).slice(0, 8) : '—')
+
+/** Active UI language — the host mirrors it onto <html lang> (i18n context),
+ *  so cache readouts can use the right decimal separator ("37,8M" vs "37.8M"). */
+const isGerman = () => {
+  try {
+    return String(document.documentElement.lang || 'en').toLowerCase().startsWith('de')
+  } catch {
+    return false
+  }
+}
+
+/** Compact count, locale decimal: 37,8M / 7,0K (de) — 37.8M / 7.0K (en). */
+const fmtCompact = (value) => {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  const n = Number(value)
+  const dec = isGerman() ? ',' : '.'
+  const scaled = (div, suffix) => `${(n / div).toFixed(1).replace('.', dec)}${suffix}`
+  if (n >= 1e9) return scaled(1e9, 'B')
+  if (n >= 1e6) return scaled(1e6, 'M')
+  if (n >= 1e3) return scaled(1e3, 'K')
+  return String(Math.round(n))
+}
+
+/** Locale percent, one decimal: "80,7 %" (de) — "80.7%" (en). */
+const fmtPct = (value) => {
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 1) return '—'
+  const dec = isGerman() ? ',' : '.'
+  const s = (Number(value) * 100).toFixed(1)
+  return isGerman() ? `${s.replace('.', dec)} %` : `${s}%`
+}
+
+/** Cache readout: compact used/total + hit rate + request hits (the Strata
+ *  dashboard's prompt-reuse line), e.g. "37,8M / 46,8M Tok (80,7 % · 412/500)". */
+const cacheLine = (cache, unitLabel) => {
+  const bits = []
+  if (cache.hit_rate != null && Number.isFinite(Number(cache.hit_rate))) bits.push(fmtPct(cache.hit_rate))
+  const reqs = Number(cache.requests)
+  if (cache.requests != null && Number.isFinite(reqs) && reqs > 0 && Number.isFinite(Number(cache.requests_reused))) {
+    bits.push(`${Math.round(Number(cache.requests_reused))}/${Math.round(reqs)}`)
+  }
+  let line = `${fmtCompact(cache.used)} / ${fmtCompact(cache.total)}`
+  if (unitLabel) line += ` ${unitLabel}`
+  if (bits.length) line += ` (${bits.join(' · ')})`
+  return line
+}
+
+// ---------------------------------------------------------- plugin prefs
+
+/** The memory-bar pref rides the plugin.yaml config_schema, so it lives on
+ *  the ONE Settings ▸ Plugins ▸ System Pulse page next to the backend knobs
+ *  (poll interval, Strata URL, …) — no second settings page, no switcher.
+ *  The desktop half reads the persisted value through the gateway RPC and
+ *  shares it with the chips via this tiny store: a settings save re-renders
+ *  every consumer immediately. */
+const prefListeners = new Set()
+let showMemoryBars = true // manifest default until the first read lands
+
+const setShowMemoryBars = (value) => {
+  const next = Boolean(value)
+  if (next === showMemoryBars) return
+  showMemoryBars = next
+  prefListeners.forEach((fn) => fn(showMemoryBars))
+}
+
+/** Pull show_memory_bars from the backend's persisted plugin settings
+ *  (`plugins.manage list` -> our row -> settings_schema -> value ?? default).
+ *  Best effort: while the gateway is still connecting (or on an older
+ *  backend) the read fails silently and the manifest default stays. */
+async function refreshMemoryBarsPref() {
+  try {
+    const result = await host.request('plugins.manage', { action: 'list' })
+    const rows = (result && result.plugins) || []
+    const row = rows.find((r) => r && (r.key === ID || r.name === ID))
+    const schema = (row && row.settings_schema) || []
+    const field = schema.find((f) => f && f.key === 'show_memory_bars')
+    const raw = field && field.value !== null && field.value !== undefined ? field.value : field ? field.default : true
+    setShowMemoryBars(raw)
+  } catch {
+    // gateway not up yet: keep the manifest default, the event re-read follows
+  }
+}
+
+function useShowMemoryBars() {
+  const [value, setValue] = useState(showMemoryBars)
+  useEffect(() => {
+    const fn = (v) => setValue(v)
+    prefListeners.add(fn)
+    return () => {
+      prefListeners.delete(fn)
+    }
+  }, [])
+  return value
+}
 
 // ---------------------------------------------------------------- data layer
 
@@ -145,25 +239,55 @@ function useSystemData() {
   return { snapshot, samples, poller, isError }
 }
 
+/** Compact memory readout in the native context-chip style: `~14.5/16.0G`
+ *  plus, when the bars pref is on, `[████░░] ~91%` — no spaces around the
+ *  slash, `~` marks the value as sampled (5 s poll interval, like the native
+ *  chip's estimated-context marker). */
+const MEMORY_BAR_WIDTH = 8
+
+/** One-line popover headline for VRAM/RAM: `14.3/16.0G · 89%` — the bar is
+ *  deliberately absent so the header never wraps inside the 248 px panel
+ *  (the bar belongs to the statusbar chip, not to this popover). */
+function popoverMemoryValue(hw, metric) {
+  const used = metric === 'vram' ? hw.vram_used_gb : hw.ram_used_gb
+  const total = metric === 'vram' ? hw.vram_total_gb : hw.ram_total_gb
+  if (used == null) return '—'
+  const base = total ? `${num(used)}/${num(total)}G` : `${num(used)}G`
+  if (!total) return base
+  const pctVal = Math.round(Math.max(0, Math.min(100, (Number(used) / Number(total)) * 100)))
+  return `${base} · ${pctVal}%`
+}
+
+/** VRAM/RAM chip value in the native context chip's two tones: the numbers
+ *  (`~14.3/16.0G`) inherit the chip's own text colour (tertiary, brighter on
+ *  hover), while the bar plus percent (` [███████░] ~89%`) ride
+ *  `text-muted-foreground/80` — the exact muted tone the native context chip
+ *  puts its bar in (the detail span in statusbar-controls.tsx, ~43% ink).
+ *  Returns null when the metric has no data. */
+function memoryChipParts(hw, metric, showBars) {
+  const used = metric === 'vram' ? hw.vram_used_gb : hw.ram_used_gb
+  const total = metric === 'vram' ? hw.vram_total_gb : hw.ram_total_gb
+  if (used == null) return null
+  const base = total ? `~${num(used)}/${num(total)}G` : `~${num(used)}G`
+  if (!showBars || !total) return { base, bar: '' }
+  const pctVal = Math.max(0, Math.min(100, (Number(used) / Number(total)) * 100))
+  const filled = Math.round((pctVal / 100) * MEMORY_BAR_WIDTH)
+  return { base, bar: ` [${'█'.repeat(filled)}${'░'.repeat(MEMORY_BAR_WIDTH - filled)}] ~${Math.round(pctVal)}%` }
+}
+
 /** Compact one-line value for a hardware chip, derived from the snapshot. */
-function chipValue(snapshot, metric) {
+function chipValue(snapshot, metric, showBars) {
   const hw = (snapshot && snapshot.hardware) || {}
   const engine = (snapshot && snapshot.engine) || {}
   if (metric === 'gpu') {
     return hw.gpu_load == null ? '—' : `${Math.round(Number(hw.gpu_load))}%`
   }
-  if (metric === 'vram') {
-    const used = hw.vram_used_gb
-    if (used == null) return '—'
-    return hw.vram_total_gb ? `${num(used)} / ${num(hw.vram_total_gb)}G` : `${num(used)}G`
-  }
   if (metric === 'cpu') {
     return hw.cpu_load == null ? '—' : `${Math.round(Number(hw.cpu_load))}%`
   }
-  if (metric === 'ram') {
-    const used = hw.ram_used_gb
-    if (used == null) return '—'
-    return hw.ram_total_gb ? `${num(used)} / ${num(hw.ram_total_gb)}G` : `${num(used)}G`
+  if (metric === 'vram' || metric === 'ram') {
+    const parts = memoryChipParts(hw, metric, showBars)
+    return parts ? (parts.bar ? `${parts.base}${parts.bar}` : parts.base) : '—'
   }
   if (metric === 'engine') {
     const label = snapshot && snapshot.phase_label
@@ -244,6 +368,115 @@ function Sparkline({ values, width = 110, height = 24, color }) {
         strokeLinejoin: 'round',
         strokeLinecap: 'round',
       }),
+    ],
+  })
+}
+
+// ------------------------------------------------------------- chip popover
+
+/** Click popover state for a footer chip: opens on click, closes on outside
+ *  pointerdown, Escape or resize. The anchor ref doubles as the positioning
+ *  source for the fixed-position panel. */
+function useChipPopover() {
+  const [open, setOpen] = useState(false)
+  const anchorRef = useRef(null)
+  const panelRef = useRef(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const onPointerDown = (e) => {
+      const inAnchor = anchorRef.current && anchorRef.current.contains(e.target)
+      const inPanel = panelRef.current && panelRef.current.contains(e.target)
+      if (!inAnchor && !inPanel) setOpen(false)
+    }
+    const onKey = (e) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    const onResize = () => setOpen(false)
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onResize)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [open])
+  return { open, setOpen, anchorRef, panelRef }
+}
+
+/** Popover panel: host-styled surface (the pane's own CSS vars), anchored
+ *  directly above the clicked chip. `position: fixed` keeps it out of the
+ *  statusbar's flow; `top`/`height` stay auto so the box hugs its content
+ *  instead of stretching up the viewport. A stale or zero-size anchor rect
+ *  falls back to sitting just above the bar, right-aligned. */
+function ChipPopoverPanel({ anchorRef, panelRef, children }) {
+  const anchor = anchorRef.current
+  const rect = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null
+  const width = 248
+  const style = {
+    position: 'fixed',
+    top: 'auto',
+    height: 'auto',
+    width,
+    zIndex: 60,
+    borderRadius: 10,
+    border: '1px solid var(--ui-stroke-secondary, rgba(255, 255, 255, 0.14))',
+    background: 'var(--ui-sidebar-surface-background, #16181d)',
+    boxShadow: '0 10px 30px rgba(0, 0, 0, 0.35)',
+    padding: '8px 10px',
+    ...(rect && rect.height > 0
+      ? {
+          bottom: Math.max(8, window.innerHeight - rect.top + 6),
+          left: Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)),
+        }
+      : { bottom: 36, left: Math.max(8, window.innerWidth - width - 8) }),
+  }
+  return jsx('div', { ref: panelRef, style, className: 'text-[11px] text-(--ui-text-secondary)', children })
+}
+
+/** Popover body for one hardware chip: headline value, ring-buffer sparkline
+ *  (every hardware metric gets one) and the detail rows belonging to the
+ *  metric (GPU temp/power, engine queue/prefill/version). The VRAM/RAM
+ *  headline stays a bar-free one-liner so it never wraps. */
+function ChipPopoverBody({ metric, labelKey, snapshot, samples }) {
+  const t = usePluginI18n(ID)
+  const hw = (snapshot && snapshot.hardware) || {}
+  const engine = (snapshot && snapshot.engine_live) || {}
+  const value = metric === 'vram' || metric === 'ram' ? popoverMemoryValue(hw, metric) : chipValue(snapshot, metric)
+  const rows = []
+  const push = (key, val, hint) => rows.push(jsx(Row, { key, label: t(key), value: val, hint }))
+
+  let seriesKey = null
+  if (metric === 'gpu') {
+    seriesKey = 'gpu_load'
+    push('hwTemp', hw.gpu_temp_c == null ? '—' : `${num(hw.gpu_temp_c, 0)} °C${hw.temp_limit_c ? ` / ${num(hw.temp_limit_c, 0)} °C` : ''}`)
+    push('hwPower', hw.power_w == null ? '—' : `${num(hw.power_w, 0)} W${hw.power_limit_w ? ` / ${num(hw.power_limit_w, 0)} W` : ''}`)
+  } else if (metric === 'vram') {
+    seriesKey = 'vram_used_gb'
+  } else if (metric === 'cpu') {
+    seriesKey = 'cpu_load'
+  } else if (metric === 'ram') {
+    seriesKey = 'ram_used_gb'
+  } else if (metric === 'engine') {
+    seriesKey = 'output_tps'
+    push('hwQueued', engine.queued == null ? '—' : String(Math.round(Number(engine.queued))))
+    push('hwPrefill', engine.prefill_tps == null ? '—' : `${num(engine.prefill_tps)} tok/s`)
+    push('hwEngine', engine.version ? String(engine.version) : '—')
+  }
+
+  const values = seriesKey ? (samples || []).map((s) => (typeof s[seriesKey] === 'number' ? s[seriesKey] : null)) : []
+  return jsxs('div', {
+    className: 'flex flex-col gap-1',
+    children: [
+      jsxs('div', {
+        className: 'flex items-baseline justify-between gap-2 pb-1',
+        children: [
+          jsx('span', { className: 'font-medium text-(--ui-text-secondary)', children: t(labelKey) }),
+          jsx('span', { className: 'tabular-nums', children: value }),
+        ],
+      }),
+      ...(values.length >= 2 ? [jsx(Sparkline, { values, width: 228, height: 30 })] : []),
+      ...rows,
     ],
   })
 }
@@ -329,27 +562,62 @@ function ChipIcon({ metric }) {
   })
 }
 
-/** One footer hardware chip: a single Strata metric, compact. Clicking opens
- *  the System Pulse page. Registered via `data` (id + toggleLabel + render)
- *  so each chip opts into the statusbar right-click show/hide menu. */
+/** One footer hardware chip: a single Strata metric, compact. Hover shows a
+ *  short label tooltip (the live value stays in the chip itself); clicking
+ *  opens a popover (sparkline + detail rows) instead of navigating to the
+ *  System Pulse page. The engine chip does not wrap — its width simply
+ *  follows the content. Registered via `data` (id + toggleLabel + render)
+ *  so each chip opts into
+ *  the statusbar right-click show/hide menu. */
 function HardwareChip({ metric, labelKey }) {
   const t = usePluginI18n(ID)
-  const { snapshot } = useSystemData()
-  const value = chipValue(snapshot, metric)
-  return jsx(Tip, {
-    label: t(labelKey),
-    children: jsx('button', {
-      className: cn(
-        'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
-        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
-      ),
-      type: 'button',
-      onClick: () => {
-        haptic('tap')
-        host.navigate(ROUTE)
-      },
-      children: [jsx(ChipIcon, { metric }), value],
-    }),
+  const { snapshot, samples } = useSystemData()
+  const showBars = useShowMemoryBars()
+  const hw = (snapshot && snapshot.hardware) || {}
+  const value = chipValue(snapshot, metric, showBars)
+  // VRAM/RAM ride the native context chip's two tones: numbers in the chip's
+  // own colour, bar + percent in the muted detail tone (no data -> plain value).
+  const mem = metric === 'vram' || metric === 'ram' ? memoryChipParts(hw, metric, showBars) : null
+  const { open, setOpen, anchorRef, panelRef } = useChipPopover()
+  const label = t(labelKey)
+  return jsx(Fragment, {
+    children: [
+      jsx(Tip, {
+        key: 'tip',
+        label: label,
+        children: jsx('button', {
+          ref: anchorRef,
+          className: cn(
+            'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
+            'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+          ),
+          type: 'button',
+          'aria-haspopup': true,
+          ...(metric === 'engine' ? { style: { whiteSpace: 'nowrap' } } : {}),
+          onClick: () => {
+            haptic('tap')
+            setOpen(!open)
+          },
+          children: mem
+            ? [
+                jsx(ChipIcon, { metric }),
+                jsx('span', { children: mem.base }),
+                ...(mem.bar ? [jsx('span', { className: 'text-muted-foreground/80', children: mem.bar })] : []),
+              ]
+            : [jsx(ChipIcon, { metric }), value],
+        }),
+      }),
+      ...(open
+        ? [
+            jsx(ChipPopoverPanel, {
+              key: 'popover',
+              anchorRef,
+              panelRef,
+              children: jsx(ChipPopoverBody, { metric, labelKey, snapshot, samples }),
+            }),
+          ]
+        : []),
+    ],
   })
 }
 
@@ -390,13 +658,13 @@ function HardwareSection({ t }) {
     [
       t('hwExpertCache'),
       snapshot && snapshot.expert_cache && snapshot.expert_cache.total
-        ? `${snapshot.expert_cache.used} / ${snapshot.expert_cache.total}`
+        ? cacheLine(snapshot.expert_cache)
         : '—',
     ],
     [
       t('hwConvCache'),
       conv && (conv.used != null || conv.total != null)
-        ? `${conv.used} / ${conv.total}`
+        ? cacheLine(conv, t('convCacheUnit'))
         : conv && conv.source === 'unavailable'
           ? t('convUnavailable')
           : '—',
@@ -525,12 +793,12 @@ function HardwareBoard({ t }) {
 
   const convValue =
     conv && (conv.used != null || conv.total != null)
-      ? `${conv.used ?? '—'} / ${conv.total ?? '—'}`
+      ? cacheLine(conv, t('convCacheUnit'))
       : conv && conv.source === 'unavailable'
         ? t('convUnavailable')
         : '—'
 
-  const expertValue = expert && expert.total ? `${expert.used} / ${expert.total}` : '—'
+  const expertValue = expert && expert.total ? cacheLine(expert) : '—'
   const engineHint = [snapshot && snapshot.phase_label, engine.version, snapshot && snapshot.engine_status].filter(Boolean).join(' · ') || undefined
 
   const tiles = [
@@ -993,32 +1261,6 @@ function ComparePanel({ t, rows }) {
 
 // ---------------------------------------------------------------- status chip
 
-/** Compact footer chip: the focused session's throughput & cache health —
- *  NATIVE feed (`host.state.focusedUsage`). Click opens the history page.
- *  Contributes into statusBar.right and is merged into the REAL statusbar
- *  (see controller.tsx: "statusBar.left/right contributions merged in"). */
-function StatusChip() {
-  const t = usePluginI18n(ID)
-  const usage = useValue(host.state.focusedUsage)
-  const text = usage ? `${num(usage.avg_tps)} t/s · ${pct(usage.cache_hit_pct)}` : '—'
-
-  return jsx(Tip, {
-    label: t('paneTitle'),
-    children: jsx('button', {
-      className: cn(
-        'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors',
-        'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
-      ),
-      type: 'button',
-      onClick: () => {
-        haptic('tap')
-        host.navigate(ROUTE)
-      },
-      children: text,
-    }),
-  })
-}
-
 export default {
   id: ID, // must match the folder name
   name: 'System Pulse',
@@ -1074,7 +1316,11 @@ export default {
         chipVram: 'VRAM',
         chipCpu: 'CPU',
         chipRam: 'RAM',
-        chipEngine: 'Engine',
+        tipGpu: 'GPU usage',
+        tipVram: 'VRAM',
+        tipCpu: 'CPU usage',
+        tipRam: 'Memory (RAM)',
+        tipEngine: 'Strata engine',
         secHardware: 'Hardware',
         hwTemp: 'GPU temp',
         hwPower: 'Power',
@@ -1087,6 +1333,9 @@ export default {
         hwEngineStatus: 'Engine status',
         hwPcie: 'PCIe',
         hwConvCache: 'Conversation cache',
+        convCacheUnit: 'tokens',
+        hwQueued: 'Queued',
+        hwPrefill: 'Prefill',
         convUnavailable: 'not available',
         pollerPaused: 'poller paused',
       },
@@ -1137,7 +1386,11 @@ export default {
         chipVram: 'VRAM',
         chipCpu: 'CPU',
         chipRam: 'RAM',
-        chipEngine: 'Engine',
+        tipGpu: 'GPU-Auslastung',
+        tipVram: 'VRAM',
+        tipCpu: 'CPU-Auslastung',
+        tipRam: 'Arbeitsspeicher (RAM)',
+        tipEngine: 'Strata-Engine',
         secHardware: 'Hardware',
         hwTemp: 'GPU-Temp',
         hwPower: 'Watt',
@@ -1150,6 +1403,9 @@ export default {
         hwEngineStatus: 'Engine-Status',
         hwPcie: 'PCIe',
         hwConvCache: 'Gesprächscache',
+        convCacheUnit: 'Tok',
+        hwQueued: 'Warteschlange',
+        hwPrefill: 'Prefill',
         convUnavailable: 'nicht verfügbar',
         pollerPaused: 'Poller pausiert',
       },
@@ -1188,58 +1444,58 @@ export default {
           run: () => host.navigate(ROUTE),
         },
       },
-      // 5. Footer status-bar chip — the focused session's TPS & cache health
-      //    (NATIVE `host.state.focusedUsage` feed; statusBar.right).
-      //    Registered via `data` (NOT top-level `render`): useStatusbarContributions
-      //    (panes.tsx) drops everything but id+render for render-path contributions,
-      //    so a `toggleLabel` there would never reach the bar. The data path keeps it,
-      //    which opts the chip into the right-click show/hide menu ($statusbarHiddenIds).
-      //    `StatusbarItem.render` is the escape hatch that OWNS the slot (statusbar-
-      //    controls.tsx:105), so the custom rendering is preserved.
+      // 5-9. Hardware chips — five individually toggleable Strata metrics in
+      //    the status-bar right slot, orders 1-5: below every native item, so
+      //    the block sits leftmost in the right slot (the host merges plugin
+      //    extras ahead of the core items; the registry sorts by order).
+      //    Engine (leftmost) → GPU → VRAM → CPU → RAM (rightmost). Only the
+      //    leftmost item of a right-aligned bar absorbs width changes, so the
+      //    chips beside it no longer jump. Registered via `data` (NOT
+      //    top-level `render`):
+      //    useStatusbarContributions (panes.tsx) drops everything but id+render
+      //    for render-path contributions, so a `toggleLabel` there would never
+      //    reach the bar. The data path opts each chip into the right-click
+      //    show/hide menu ($statusbarHiddenIds); `StatusbarItem.render` is the
+      //    escape hatch that OWNS the slot (statusbar-controls.tsx:105). All
+      //    read the one shared system query.
       {
-        id: 'chip',
+        id: 'chip-engine',
         area: 'statusBar.right',
-        order: 210,
-        data: {
-          id: 'system-pulse-chip',
-          toggleLabel: 'System Pulse',
-          render: () => jsx(StatusChip, {}),
-        },
+        order: 1,
+        data: { id: 'system-pulse-chip-engine', toggleLabel: 'Engine', render: () => jsx(HardwareChip, { metric: 'engine', labelKey: 'tipEngine' }) },
       },
-      // 6-10. Hardware chips — five individually toggleable Strata metrics in
-      //    the same status-bar slot (GPU load, VRAM, CPU load, RAM, engine
-      //    phase). Same `data` path as the session chip so each opts into the
-      //    right-click show/hide menu. All read the one shared system query.
       {
         id: 'chip-gpu',
         area: 'statusBar.right',
-        order: 211,
-        data: { id: 'system-pulse-chip-gpu', toggleLabel: 'GPU Load', render: () => jsx(HardwareChip, { metric: 'gpu', labelKey: 'chipGpu' }) },
+        order: 2,
+        data: { id: 'system-pulse-chip-gpu', toggleLabel: 'GPU Load', render: () => jsx(HardwareChip, { metric: 'gpu', labelKey: 'tipGpu' }) },
       },
       {
         id: 'chip-vram',
         area: 'statusBar.right',
-        order: 212,
-        data: { id: 'system-pulse-chip-vram', toggleLabel: 'VRAM', render: () => jsx(HardwareChip, { metric: 'vram', labelKey: 'chipVram' }) },
+        order: 3,
+        data: { id: 'system-pulse-chip-vram', toggleLabel: 'VRAM', render: () => jsx(HardwareChip, { metric: 'vram', labelKey: 'tipVram' }) },
       },
       {
         id: 'chip-cpu',
         area: 'statusBar.right',
-        order: 213,
-        data: { id: 'system-pulse-chip-cpu', toggleLabel: 'CPU Load', render: () => jsx(HardwareChip, { metric: 'cpu', labelKey: 'chipCpu' }) },
+        order: 4,
+        data: { id: 'system-pulse-chip-cpu', toggleLabel: 'CPU Load', render: () => jsx(HardwareChip, { metric: 'cpu', labelKey: 'tipCpu' }) },
       },
       {
         id: 'chip-ram',
         area: 'statusBar.right',
-        order: 214,
-        data: { id: 'system-pulse-chip-ram', toggleLabel: 'RAM', render: () => jsx(HardwareChip, { metric: 'ram', labelKey: 'chipRam' }) },
-      },
-      {
-        id: 'chip-engine',
-        area: 'statusBar.right',
-        order: 215,
-        data: { id: 'system-pulse-chip-engine', toggleLabel: 'Engine', render: () => jsx(HardwareChip, { metric: 'engine', labelKey: 'chipEngine' }) },
+        order: 5,
+        data: { id: 'system-pulse-chip-ram', toggleLabel: 'RAM', render: () => jsx(HardwareChip, { metric: 'ram', labelKey: 'tipRam' }) },
       },
     ])
+
+    // 10. Memory-bar pref: read the persisted config_schema value once, then
+    //     re-read live on save — the backend announces
+    //     plugin.system-pulse.settings.changed (no polling needed).
+    void refreshMemoryBarsPref()
+    host.onEvent(`plugin.${ID}.settings.changed`, () => {
+      void refreshMemoryBarsPref()
+    })
   },
 }
