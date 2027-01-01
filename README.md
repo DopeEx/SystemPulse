@@ -5,35 +5,16 @@
 
 # System Pulse
 
-System Pulse is a Hermes desktop plugin that brings live session telemetry and
-local hardware status into the Hermes Web UI.
+System Pulse is a Hermes desktop plugin that brings live session telemetry and local hardware status into the Hermes Web UI.
 
-- **Status-bar chips** — five individually toggleable chips (GPU load, VRAM,
-  CPU load, RAM, engine status), each fed by the local inference engine
-  through a swappable provider adapter. Hovering shows a tooltip with the
-  live value; clicking opens a popover with a sparkline and detail rows
-  instead of navigating away.
-- **Detail pane** — GPU temperature, power draw, disk I/O, expert cache,
-  conversation cache and recent requests, with mini-sparklines drawn from a
-  60-sample in-memory ring buffer.
-- **Backend** — a strictly read-only sampler polls the configured provider
-  adapter every 5 seconds (auto-pausing when no UI client is active) and
-  serves same-origin REST routes. It never wakes, loads or unloads the
-  inference engine, so gaming mode stays untouched. With no local inference
-  engine available the `none` adapter keeps the plugin alive on session
-  history and native session data while the engine/hardware UI hides.
-- **Swappable providers** — the built-in `strata` and `none` adapters, plus
-  custom adapters as single Python files (e.g. an Ollama readout): see
-  [docs/CUSTOM_PROVIDERS.md](docs/CUSTOM_PROVIDERS.md). `auto` (the default)
-  re-checks reachability on every poll and degrades cleanly, so a provider
-  that starts after Hermes is picked up without a restart.
+- **Status-bar chips** — five individually toggleable chips (GPU load, VRAM, CPU load, RAM, engine status), each fed by the local inference engine through a swappable provider adapter. Hovering shows a tooltip with the live value; clicking opens a popover with a sparkline and detail rows instead of navigating away.
+- **Detail pane** — GPU temperature, power draw, disk I/O, expert cache, conversation cache and recent requests, with mini-sparklines drawn from a 60-sample in-memory ring buffer.
+- **Backend** — a strictly read-only sampler polls the configured provider adapter every 5 seconds (auto-pausing when no UI client is active) and serves same-origin REST routes. It never wakes, loads or unloads the inference engine, so gaming mode stays untouched. With no local inference engine available the `none` adapter keeps the plugin alive on session history and native session data while the engine/hardware UI hides.
+- **Swappable providers** — the built-in `strata` and `none` adapters, plus custom adapters as single Python files (e.g. an Ollama readout): see [docs/CUSTOM_PROVIDERS.md](docs/CUSTOM_PROVIDERS.md). `auto` (the default) re-checks reachability on every poll and degrades cleanly, so a provider that starts after Hermes is picked up without a restart.
 
 ## Screenshots
 
-Captured at 1920×1080 by the repo's screenshot harness
-([`tools/render-screenshots/`](tools/render-screenshots/RENDER.md)), which
-renders the real `desktop/plugin.js` against deterministic, anonymised demo
-data — no live system involved:
+Captured at 1920×1080 by the repo's screenshot harness ([`tools/render-screenshots/`](tools/render-screenshots/RENDER.md)), which renders the real `desktop/plugin.js` against deterministic, anonymised demo data — no live system involved:
 
 ![System Pulse dashboard — hardware board above the session history table](docs/screenshot-dashboard.png)
 
@@ -41,11 +22,9 @@ data — no live system involved:
 
 ## Layout
 
-- `poller.py`, `providers/`, `dashboard/` — gateway half (provider-agnostic
-  sampler + adapter layer + REST routes).
+- `poller.py`, `providers/`, `dashboard/` — gateway half (provider-agnostic sampler + adapter layer + REST routes).
 - `desktop/plugin.js` — desktop half (chips, detail pane, history page).
-- `docs/CUSTOM_PROVIDERS.md` — the provider adapter contract, the
-  built-in adapters and a minimal Ollama example.
+- `docs/CUSTOM_PROVIDERS.md` — the provider adapter contract, the built-in adapters and a minimal Ollama example.
 
 ## License
 
