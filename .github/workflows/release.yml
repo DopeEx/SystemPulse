@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest # ADAPT: match the project runtime
     strategy:
       matrix:
-        python-version: ['3.12', '3.13'] # ADAPT: project's supported versions
+        python-version: ['3.11', '3.14'] # ADAPT: project's supported versions
     steps:
       - uses: actions/checkout@v4
         with:
