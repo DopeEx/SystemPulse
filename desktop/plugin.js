@@ -283,6 +283,70 @@ function SparkRow({ label, value, values, color }) {
   })
 }
 
+/** Tabler icon paths (the app's own icon family, @tabler/icons-react 3.55),
+ *  keyed by chip metric — a subtle 12px anchor so GPU/VRAM/CPU/RAM/Engine read
+ *  at a glance even when two values look alike (e.g. GPU 97% vs CPU 97%). */
+const CHIP_ICONS = {
+  gpu: [
+    'M3 4v14',
+    'M3 6h17a1 1 0 0 1 1 1v8a1 1 0 0 1 -1 1h-17',
+    'M9 13a2 2 0 1 0 0 -4a2 2 0 0 0 0 4',
+    'M15 9v4',
+    'M18 9v4',
+    'M7 16v3h8v-3',
+  ],
+  vram: [
+    'M12 11v2',
+    'M16 11v2',
+    'M3 7h18a1 1 0 0 1 1 1v1a1 1 0 0 1 -1 1a1 1 0 0 0 -1 1v1a1 1 0 0 0 1 1a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-18a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1a1 1 0 0 0 1 -1v-1a1 1 0 0 0 -1 -1a1 1 0 0 1 -1 -1v-1a1 1 0 0 1 1 -1',
+    'M8 11v2',
+    'M4 17v2',
+    'M7 17v2',
+    'M10 17v2',
+    'M20 17v2',
+    'M17 17v2',
+    'M13 17v2',
+  ],
+  cpu: [
+    'M5 6a1 1 0 0 1 1 -1h12a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-12a1 1 0 0 1 -1 -1l0 -12',
+    'M9 9h6v6h-6l0 -6',
+    'M3 10h2',
+    'M3 14h2',
+    'M10 3v2',
+    'M14 3v2',
+    'M21 10h-2',
+    'M21 14h-2',
+    'M14 21v-2',
+    'M10 21v-2',
+  ],
+  ram: [
+    'M4 6a8 3 0 1 0 16 0a8 3 0 1 0 -16 0',
+    'M4 6v6a8 3 0 0 0 16 0v-6',
+    'M4 12v6a8 3 0 0 0 16 0v-6',
+  ],
+  engine: ['M3 12h4.5l1.5 -6l4 12l2 -9l1.5 3h4.5'],
+}
+
+/** Decorative status-bar icon for one chip metric (aria-hidden; the Tip label
+ *  carries the meaning). Inherits the chip's text colour, kept subtle. */
+function ChipIcon({ metric }) {
+  const paths = CHIP_ICONS[metric]
+  if (!paths) return null
+  return jsx('svg', {
+    viewBox: '0 0 24 24',
+    width: 12,
+    height: 12,
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 2,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': true,
+    style: { flexShrink: 0, opacity: 0.7 },
+    children: paths.map((d, i) => jsx('path', { d }, String(i))),
+  })
+}
+
 /** One footer hardware chip: a single Strata metric, compact. Clicking opens
  *  the System Pulse page. Registered via `data` (id + toggleLabel + render)
  *  so each chip opts into the statusbar right-click show/hide menu. */
@@ -302,7 +366,7 @@ function HardwareChip({ metric, labelKey }) {
         haptic('tap')
         host.navigate(ROUTE)
       },
-      children: value,
+      children: [jsx(ChipIcon, { metric }), value],
     }),
   })
 }

@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CPU temperatures, the Strata conversation cache (with `source: unavailable`
   normalisation) and the engine process status; the pane's hardware detail
   section shows the two new rows as well.
+- A subtle 12px Tabler icon in front of each of the five footer hardware chip
+  values (GPU card, VRAM stick, CPU chip, RAM stack, engine pulse line) so the
+  chips stay distinguishable at a glance.
 
 ### Fixed
 
