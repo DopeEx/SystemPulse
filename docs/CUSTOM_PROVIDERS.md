@@ -1,8 +1,6 @@
 # Custom inference providers
 
-System Pulse reads engine and hardware metrics through small, swappable
-**provider adapters**. Each adapter is a single Python file that answers
-with the stable snapshot schema — System Pulse itself never needs to change.
+System Pulse reads engine and hardware metrics through small, swappable **provider adapters**. Each adapter is a single Python file that answers with the stable snapshot schema — System Pulse itself never needs to change.
 
 ## Built-in adapters
 
@@ -13,39 +11,25 @@ with the stable snapshot schema — System Pulse itself never needs to change.
 
 ## Selecting a provider
 
-Set `inference_provider` in the plugin settings (Settings ▸ Plugins ▸
-System Pulse) or via the environment:
+Set `inference_provider` in the plugin settings (Settings ▸ Plugins ▸ System Pulse) or via the environment:
 
 ```text
 SYSTEM_PULSE_INFERENCE_PROVIDER=auto    # default
 SYSTEM_PULSE_PROVIDER_PATH=             # optional: custom providers directory
 ```
 
-- `auto` (default) — uses `strata` while it is reachable. The reachability
-  is re-checked on every poll (never just once at start): when Strata is
-  offline the sampler degrades to `none` (the UI hides the engine/hardware
-  UI instead of showing errors) and retries Strata with a short backoff
-  (5 s, doubling per consecutive failure up to a 15 s cap). Live data
-  returns as soon as Strata comes back — including when Strata starts
-  **after** Hermes.
+- `auto` (default) — uses `strata` while it is reachable. The reachability is re-checked on every poll (never just once at start): when Strata is offline the sampler degrades to `none` (the UI hides the engine/hardware UI instead of showing errors) and retries Strata with a short backoff (5 s, doubling per consecutive failure up to a 15 s cap). Live data returns as soon as Strata comes back — including when Strata starts **after** Hermes.
 - `strata` / `none` — pinned adapters, no fallback.
-- `<name>` — any other value loads `<name>.py` from a providers directory
-  (search order below).
+- `<name>` — any other value loads `<name>.py` from a providers directory (search order below).
 
 ## Where to put a custom adapter
 
-Drop a single file named `<name>.py` into one of these locations
-(searched in this order):
+Drop a single file named `<name>.py` into one of these locations (searched in this order):
 
-1. the path from `provider_path` (settings or `SYSTEM_PULSE_PROVIDER_PATH`)
-   — a directory containing `<name>.py`, or a direct file path (its
-   filename must match the provider name).
-2. `~/.hermes/plugins/system-pulse/providers/` — the default user drop-in
-   directory.
+1. the path from `provider_path` (settings or `SYSTEM_PULSE_PROVIDER_PATH`) — a directory containing `<name>.py`, or a direct file path (its filename must match the provider name).
+2. `~/.hermes/plugins/system-pulse/providers/` — the default user drop-in directory.
 
-Then select it with `inference_provider = <name>`. Adapter modules are
-cached per process — restart the gateway to pick up new or edited files.
-A custom file with the same name as a built-in deliberately shadows it.
+Then select it with `inference_provider = <name>`. Adapter modules are cached per process — restart the gateway to pick up new or edited files. A custom file with the same name as a built-in deliberately shadows it.
 
 ## The adapter contract
 
@@ -57,15 +41,9 @@ def fetch_snapshot(config: dict) -> dict: ...
 
 (the `...` stands for the body — the signature is the contract)
 
-- `config` carries the plugin's knobs (`strata_url`, `probe_timeout_s`,
-  `recent_requests`, `provider_path`) — read what you need, ignore the
-  rest. Adapter-specific settings (like an Ollama URL) can come from the
-  adapter's own environment variables.
-- The returned dict must follow the snapshot schema below. Every field
-  except `status`, `provider` and `ts` may be `None` when your engine does
-  not provide it — the UI hides what is missing.
-- Never raise: answer `status: "error"` with an `error` message on failure
-  (the sampler records it; `auto` degrades to `none` and backs off).
+- `config` carries the plugin's knobs (`strata_url`, `probe_timeout_s`, `recent_requests`, `provider_path`) — read what you need, ignore the rest. Adapter-specific settings (like an Ollama URL) can come from the adapter's own environment variables.
+- The returned dict must follow the snapshot schema below. Every field except `status`, `provider` and `ts` may be `None` when your engine does not provide it — the UI hides what is missing.
+- Never raise: answer `status: "error"` with an `error` message on failure (the sampler records it; `auto` degrades to `none` and backs off).
 
 ### Snapshot schema
 
@@ -91,9 +69,7 @@ def fetch_snapshot(config: dict) -> dict: ...
 
 ## Minimal example — Ollama (`/api/ps`)
 
-A complete, working drop-in adapter. Save it as
-`~/.hermes/plugins/system-pulse/providers/ollama.py`, then set
-`inference_provider = "ollama"` (or `SYSTEM_PULSE_INFERENCE_PROVIDER=ollama`):
+A complete, working drop-in adapter. Save it as `~/.hermes/plugins/system-pulse/providers/ollama.py`, then set `inference_provider = "ollama"` (or `SYSTEM_PULSE_INFERENCE_PROVIDER=ollama`):
 
 ```python
 """Ollama inference provider for System Pulse — minimal drop-in adapter.
@@ -193,13 +169,7 @@ def fetch_snapshot(config: dict) -> dict:
 
 ### Tips for your own adapter
 
-- Point it at any local HTTP API that answers without authentication
-  (Strata's control port, Ollama, llama.cpp's server, …). Keep polling
-  strictly read-only — never wake, load or unload anything.
-- Feed the sparklines by filling the `hardware` fields; feed the engine
-  chip's throughput sparkline with `engine_live.output_tps`.
-- If your engine has nothing to report for a tick (e.g. it is idle), you
-  may answer `status: "disabled"` instead — the UI then hides the
-  engine/hardware UI cleanly, exactly like the `none` adapter.
-- Test it offline first: the loader only needs your file to import cleanly
-  and expose `fetch_snapshot(config) -> dict`.
+- Point it at any local HTTP API that answers without authentication (Strata's control port, Ollama, llama.cpp's server, …). Keep polling strictly read-only — never wake, load or unload anything.
+- Feed the sparklines by filling the `hardware` fields; feed the engine chip's throughput sparkline with `engine_live.output_tps`.
+- If your engine has nothing to report for a tick (e.g. it is idle), you may answer `status: "disabled"` instead — the UI then hides the engine/hardware UI cleanly, exactly like the `none` adapter.
+- Test it offline first: the loader only needs your file to import cleanly and expose `fetch_snapshot(config) -> dict`.
