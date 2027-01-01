@@ -37,3 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plugin module loaded cleanly again: the runtime loader does not export
   React Query hooks from the SDK; the hardware/history queries now use plain
   React polling (`useState` + `useEffect` + `setInterval`).
+- Engine status, expert cache and conversation cache now track the running
+  instance's live metrics (the same blocks the Strata dashboard reads): the
+  engine chip shows `Generating · <tok/s>` while generating, the expert cache
+  shows the real slot/expert counts and the conversation cache shows
+  prompt-token reuse and hit rate — instead of the frozen control-service
+  monitor block (`Waiting for a request`, `0 / 64`, unavailable).
