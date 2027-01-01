@@ -41,14 +41,12 @@ import {
   Tip,
   usePluginI18n,
   useValue,
-  useQuery,
-  useQueryClient,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   PALETTE_AREA,
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useState, useMemo } from 'react'
+import { useEffect, useState, useMemo } from 'react'
 
 const ID = 'system-pulse' // must match the folder name
 const ROUTE = '/system-pulse'
@@ -124,18 +122,40 @@ async function systemApi(path) {
   return res.json()
 }
 
-/** One shared system query (snapshot + ring buffer + poller status). Every
- *  hardware chip and the pane's hardware section read this single query —
- *  React Query dedupes by key, so it is one request per refetch cycle. The
- *  5 s interval also keeps the backend poller awake: GET /system touches it,
- *  and when no UI client polls any more the poller auto-pauses on its own. */
+/** Minimal polling query — plain React only (useState + useEffect +
+ *  setInterval + fetch). The runtime plugin loader cannot resolve the React
+ *  Query hooks re-exported by the SDK; importing them here silently took the
+ *  whole plugin module down (no nav item, no chips, no pane). */
+function usePollingQuery(fetcher, intervalMs) {
+  const [state, setState] = useState({ data: null, isError: false })
+  const [nonce, setNonce] = useState(0)
+  useEffect(() => {
+    let alive = true
+    const load = async () => {
+      try {
+        const data = await fetcher()
+        if (alive) setState({ data, isError: false })
+      } catch {
+        if (alive) setState((s) => ({ data: s.data, isError: true }))
+      }
+    }
+    load()
+    const timer = setInterval(load, intervalMs)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [intervalMs, nonce])
+  const refresh = () => setNonce((n) => n + 1)
+  return { data: state.data, isError: state.isError, refresh }
+}
+
+/** System data (snapshot + ring buffer + poller status) for every hardware
+ *  chip and the pane's hardware section; each consumer mounts its own 5 s
+ *  interval. The cadence also keeps the backend poller awake: GET /system
+ *  touches it, and when no UI client polls any more the poller auto-pauses. */
 function useSystemData() {
-  const { data, isError } = useQuery({
-    queryKey: [ID, 'system'],
-    queryFn: () => systemApi('/system'),
-    refetchInterval: 5000,
-    retry: false,
-  })
+  const { data, isError } = usePollingQuery(() => systemApi('/system'), 5000)
   const snapshot = (data && data.snapshot) || null
   const samples = (data && data.samples) || []
   const poller = (data && data.poller) || null
@@ -511,14 +531,8 @@ function fmtMetric(key, value) {
 
 function HistoryPage() {
   const t = usePluginI18n(ID)
-  const queryClient = useQueryClient()
 
-  const { data, isError } = useQuery({
-    queryKey: [ID, 'history'],
-    queryFn: () => api(`/history?limit=${HISTORY_LIMIT}`),
-    refetchInterval: 30_000,
-    retry: false,
-  })
+  const { data, isError, refresh } = usePollingQuery(() => api(`/history?limit=${HISTORY_LIMIT}`), 30_000)
 
   const [sortKey, setSortKey] = useState('updated_at')
   const [sortDir, setSortDir] = useState(-1) // -1 = descending
@@ -572,7 +586,7 @@ function HistoryPage() {
           jsx(Button, {
             variant: 'ghost',
             size: 'sm',
-            onClick: () => queryClient.invalidateQueries({ queryKey: [ID, 'history'] }),
+            onClick: () => refresh(),
             children: t('refresh'),
           }),
         ],
